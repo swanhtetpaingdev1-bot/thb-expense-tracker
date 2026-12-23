@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -60,8 +61,8 @@ class QuickAddActivity : ComponentActivity() {
     private var isSaving by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         initialCategory = extractCategory(intent)
 
         val repository = ExpenseRepository.getInstance(applicationContext)
@@ -147,9 +148,18 @@ private fun QuickAddBottomSheet(
 
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    val windowInfo = LocalWindowInfo.current
+
+    LaunchedEffect(launchKey, windowInfo.isWindowFocused) {
+        if (windowInfo.isWindowFocused) {
+            delay(60)
+            runCatching { focusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
 
     LaunchedEffect(launchKey) {
-        delay(120)
+        delay(180)
         runCatching { focusRequester.requestFocus() }
         keyboardController?.show()
     }

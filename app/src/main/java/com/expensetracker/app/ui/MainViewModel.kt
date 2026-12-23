@@ -11,11 +11,17 @@ import com.expensetracker.app.data.ExpenseEntity
 import com.expensetracker.app.data.ExpenseRepository
 import com.expensetracker.app.util.CsvExporter
 import com.expensetracker.app.util.DateRangeUtils
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.Clock
+import java.time.LocalDate
+import java.time.ZoneId
 
 data class CategoryBreakdownItem(
     val category: ExpenseCategory,
@@ -33,30 +39,44 @@ data class MainUiState(
     val expenses: List<ExpenseEntity> = emptyList(),
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = ExpenseRepository.getInstance(application)
+    private val activeDate = MutableStateFlow(LocalDate.now())
 
-    private val todayRange = DateRangeUtils.todayRange()
-    private val monthRange = DateRangeUtils.currentMonthRange()
+    val uiState: StateFlow<MainUiState> = activeDate.flatMapLatest { date ->
+        val zoneId = ZoneId.systemDefault()
+        val fixedClock = Clock.fixed(date.atStartOfDay(zoneId).toInstant(), zoneId)
+        val todayRange = DateRangeUtils.todayRange(clock = fixedClock, zoneId = zoneId)
+        val monthRange = DateRangeUtils.currentMonthRange(clock = fixedClock, zoneId = zoneId)
+        val monthLabel = DateRangeUtils.currentMonthLabel(clock = fixedClock, zoneId = zoneId)
 
-    val uiState: StateFlow<MainUiState> = combine(
-        repository.observeAllExpenses(),
-        repository.observeTotalBetween(todayRange.startInclusive, todayRange.endExclusive),
-        repository.observeTotalBetween(monthRange.startInclusive, monthRange.endExclusive),
-        repository.observeCategoryTotalsBetween(monthRange.startInclusive, monthRange.endExclusive),
-    ) { expenses, todayTotal, monthTotal, categoryTotals ->
-        MainUiState(
-            monthLabel = DateRangeUtils.currentMonthLabel(),
-            monthTotalSatang = monthTotal,
-            todayTotalSatang = todayTotal,
-            categoryBreakdown = buildBreakdown(categoryTotals, monthTotal),
-            expenses = expenses,
-        )
+        combine(
+            repository.observeAllExpenses(),
+            repository.observeTotalBetween(todayRange.startInclusive, todayRange.endExclusive),
+            repository.observeTotalBetween(monthRange.startInclusive, monthRange.endExclusive),
+            repository.observeCategoryTotalsBetween(monthRange.startInclusive, monthRange.endExclusive),
+        ) { expenses, todayTotal, monthTotal, categoryTotals ->
+            MainUiState(
+                monthLabel = monthLabel,
+                monthTotalSatang = monthTotal,
+                todayTotalSatang = todayTotal,
+                categoryBreakdown = buildBreakdown(categoryTotals, monthTotal),
+                expenses = expenses,
+            )
+        }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = MainUiState(),
     )
+
+    fun refreshDateBounds() {
+        val today = LocalDate.now()
+        if (activeDate.value != today) {
+            activeDate.value = today
+        }
+    }
 
     fun addExpense(
         category: ExpenseCategory,

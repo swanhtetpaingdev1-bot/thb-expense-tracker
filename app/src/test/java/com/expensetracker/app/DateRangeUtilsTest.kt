@@ -41,4 +41,22 @@ class DateRangeUtilsTest {
         assertEquals("Yesterday, 18:45", DateRangeUtils.formatExpenseTimestamp(yesterdayTs, fixedClock, bangkokZone))
         assertEquals("10 Dec 2026, 14:05", DateRangeUtils.formatExpenseTimestamp(olderTs, fixedClock, bangkokZone))
     }
+
+    @Test
+    fun midnightAndMonthRollover_resetsTodayAndMonthRanges() {
+        val beforeMidnight = ZonedDateTime.of(2026, 12, 31, 23, 59, 59, 0, bangkokZone)
+        val afterMidnight = ZonedDateTime.of(2027, 1, 1, 0, 0, 1, 0, bangkokZone)
+        val beforeClock = Clock.fixed(beforeMidnight.toInstant(), bangkokZone)
+        val afterClock = Clock.fixed(afterMidnight.toInstant(), bangkokZone)
+
+        val beforeToday = DateRangeUtils.todayRange(beforeClock, bangkokZone)
+        val afterToday = DateRangeUtils.todayRange(afterClock, bangkokZone)
+        assertEquals(beforeToday.endExclusive, afterToday.startInclusive)
+
+        val beforeMonth = DateRangeUtils.currentMonthRange(beforeClock, bangkokZone)
+        val afterMonth = DateRangeUtils.currentMonthRange(afterClock, bangkokZone)
+        assertEquals(beforeMonth.endExclusive, afterMonth.startInclusive)
+        assertEquals("December 2026", DateRangeUtils.currentMonthLabel(beforeClock, bangkokZone))
+        assertEquals("January 2027", DateRangeUtils.currentMonthLabel(afterClock, bangkokZone))
+    }
 }
