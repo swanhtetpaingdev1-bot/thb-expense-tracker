@@ -3,6 +3,7 @@ package com.expensetracker.app
 import android.app.Application
 import com.expensetracker.app.data.repository.AppContainer
 import com.expensetracker.app.domain.reminder.DailyReminderScheduler
+import com.expensetracker.app.domain.reminder.RecurringAndReminderScheduler
 import com.expensetracker.app.widget.WidgetUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,8 +17,12 @@ class ExpenseTrackerApp : Application() {
         super.onCreate()
         val container = AppContainer.getInstance(this)
         appScope.launch {
-            // Safeguard #1: idempotent startup seeding check.
             container.ensureSeeded()
+            // Idempotent due recurring rule processing on launch.
+            val logged = container.recurringRepository.processDueAutoLogRules()
+            if (logged > 0) {
+                container.checkAndNotifyBudgetAlerts()
+            }
             val prefs = container.preferencesRepository.current()
             if (prefs.dailyReminderEnabled) {
                 DailyReminderScheduler.scheduleNext(
@@ -26,6 +31,7 @@ class ExpenseTrackerApp : Application() {
                     minute = prefs.dailyReminderMinute,
                 )
             }
+            RecurringAndReminderScheduler.scheduleNext(this@ExpenseTrackerApp)
             WidgetUpdater.refreshAll(this@ExpenseTrackerApp)
         }
     }

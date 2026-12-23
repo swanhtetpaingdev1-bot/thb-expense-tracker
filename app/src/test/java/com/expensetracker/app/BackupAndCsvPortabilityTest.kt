@@ -2,20 +2,39 @@ package com.expensetracker.app
 
 import com.expensetracker.app.data.local.SeedDefaults
 import com.expensetracker.app.data.local.dao.AccountDao
+import com.expensetracker.app.data.local.dao.BudgetDao
 import com.expensetracker.app.data.local.dao.CategoryDao
 import com.expensetracker.app.data.local.dao.DailyCheckInDao
+import com.expensetracker.app.data.local.dao.FxRateDao
+import com.expensetracker.app.data.local.dao.LoanDao
+import com.expensetracker.app.data.local.dao.RecurringRuleDao
+import com.expensetracker.app.data.local.dao.SavingsGoalDao
 import com.expensetracker.app.data.local.dao.TagDao
 import com.expensetracker.app.data.local.dao.TransactionDao
+import com.expensetracker.app.data.local.dao.TripDao
 import com.expensetracker.app.data.local.entity.AccountEntity
+import com.expensetracker.app.data.local.entity.BudgetEntity
+import com.expensetracker.app.data.local.entity.BudgetPeriodType
 import com.expensetracker.app.data.local.entity.CategoryEntity
 import com.expensetracker.app.data.local.entity.CategoryType
 import com.expensetracker.app.data.local.entity.DailyCheckInEntity
+import com.expensetracker.app.data.local.entity.FxRateCacheEntity
+import com.expensetracker.app.data.local.entity.GoalContributionEntity
+import com.expensetracker.app.data.local.entity.LoanEntity
+import com.expensetracker.app.data.local.entity.LoanKind
+import com.expensetracker.app.data.local.entity.LoanPaymentEntity
+import com.expensetracker.app.data.local.entity.LoanWithPayments
+import com.expensetracker.app.data.local.entity.RecurringFrequency
+import com.expensetracker.app.data.local.entity.RecurringRuleEntity
+import com.expensetracker.app.data.local.entity.SavingsGoalEntity
+import com.expensetracker.app.data.local.entity.SavingsGoalWithContributions
 import com.expensetracker.app.data.local.entity.TagEntity
 import com.expensetracker.app.data.local.entity.TransactionEntity
 import com.expensetracker.app.data.local.entity.TransactionSplitEntity
 import com.expensetracker.app.data.local.entity.TransactionTagCrossRef
 import com.expensetracker.app.data.local.entity.TransactionType
 import com.expensetracker.app.data.local.entity.TransactionWithDetails
+import com.expensetracker.app.data.local.entity.TripEntity
 import com.expensetracker.app.data.repository.BackupRepository
 import com.expensetracker.app.data.repository.CsvColumnMapping
 import kotlinx.coroutines.flow.Flow
@@ -25,13 +44,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
 
 class BackupAndCsvPortabilityTest {
 
     @Test
-    fun backupJson_roundTripsAndRestoresInStrictFkOrder() = runBlocking {
+    fun backupJsonV4_roundTripsAndRestoresInStrictFkOrder() = runBlocking {
         val trace = mutableListOf<String>()
         var inTx = false
         val fakeAccounts = RecordingAccountDao(trace)
@@ -39,10 +59,24 @@ class BackupAndCsvPortabilityTest {
         val fakeTags = RecordingTagDao(trace)
         val fakeTransactions = RecordingTransactionDao(trace)
         val fakeCheckIns = RecordingDailyCheckInDao(trace)
+        val fakeBudgets = RecordingBudgetDao(trace)
+        val fakeRecurring = RecordingRecurringRuleDao(trace)
+        val fakeGoals = RecordingSavingsGoalDao(trace)
+        val fakeLoans = RecordingLoanDao(trace)
+        val fakeTrips = RecordingTripDao(trace)
+        val fakeFx = RecordingFxRateDao(trace)
 
         fakeAccounts.items.addAll(SeedDefaults.defaultAccounts())
         fakeCategories.items.addAll(SeedDefaults.defaultParentCategories() + SeedDefaults.defaultSubCategories())
         fakeTags.items.add(TagEntity(id = 7L, name = "trip", colorHex = "#0284C7"))
+        fakeBudgets.items.add(BudgetEntity(id = 2L, name = "Food", categoryId = 1L, periodType = BudgetPeriodType.MONTHLY, limitMinor = 500_000L))
+        fakeRecurring.items.add(RecurringRuleEntity(id = 3L, type = TransactionType.EXPENSE, amountMinor = 10_000L, accountId = 1L, frequency = RecurringFrequency.MONTHLY, nextDueEpochDay = 20_820L))
+        fakeGoals.goalItems.add(SavingsGoalEntity(id = 4L, name = "Emergency", targetMinor = 1_000_000L, savedMinor = 250_000L, colorHex = "#16A34A", iconName = "goal"))
+        fakeGoals.contribItems.add(GoalContributionEntity(id = 5L, goalId = 4L, amountMinor = 250_000L))
+        fakeLoans.loanItems.add(LoanEntity(id = 6L, kind = LoanKind.LEND, counterpartyName = "Somchai", principalMinor = 100_000L, startEpochDay = 20_800L))
+        fakeLoans.paymentItems.add(LoanPaymentEntity(id = 8L, loanId = 6L, amountMinor = 50_000L, principalPortionMinor = 50_000L, interestPortionMinor = 0L, transactionId = 42L))
+        fakeTrips.items.add(TripEntity(id = 9L, name = "Tokyo", currencyCode = "JPY", startEpochDay = 20_800L, endEpochDay = 20_810L))
+        fakeFx.items.add(FxRateCacheEntity("THB_USD", "THB", "USD", 0.029, "2026-12-23", 1000L, false))
         fakeTransactions.txItems.add(
             TransactionEntity(
                 id = 42L,
@@ -68,6 +102,12 @@ class BackupAndCsvPortabilityTest {
             tagDao = fakeTags,
             transactionDao = fakeTransactions,
             dailyCheckInDao = fakeCheckIns,
+            budgetDao = fakeBudgets,
+            recurringRuleDao = fakeRecurring,
+            savingsGoalDao = fakeGoals,
+            loanDao = fakeLoans,
+            tripDao = fakeTrips,
+            fxRateDao = fakeFx,
             runInTransaction = { block ->
                 inTx = true
                 trace.add("BEGIN_TX")
@@ -89,25 +129,45 @@ class BackupAndCsvPortabilityTest {
         assertEquals(3, stats.accountsRestored)
         assertEquals(25, stats.categoriesRestored)
         assertEquals(1, stats.transactionsRestored)
+        assertEquals(1, stats.budgetsRestored)
+        assertEquals(1, stats.recurringRulesRestored)
+        assertEquals(1, stats.savingsGoalsRestored)
+        assertEquals(1, stats.loansRestored)
         assertFalse(inTx)
 
-        // Exact child-first delete and parent-first insert order inside transaction.
+        // Exact child-first delete and parent-first insert order inside transaction across all 15 tables.
         assertEquals(
             listOf(
                 "BEGIN_TX",
+                "DEL_CHECKINS",
                 "DEL_CROSS_REFS",
                 "DEL_SPLITS",
+                "DEL_LOAN_PAYMENTS",
                 "DEL_TX",
+                "DEL_LOANS",
+                "DEL_GOAL_CONTRIBS",
+                "DEL_GOALS",
+                "DEL_RECURRING",
+                "DEL_BUDGETS",
+                "DEL_FX",
+                "DEL_TRIPS",
                 "DEL_TAGS",
                 "DEL_CAT_CHILDREN",
                 "DEL_CAT_PARENTS",
                 "DEL_ACCOUNTS",
-                "DEL_CHECKINS",
                 "INS_ACCOUNTS",
                 "INS_CAT_PARENTS",
                 "INS_CAT_CHILDREN",
                 "INS_TAGS",
+                "INS_TRIPS",
+                "INS_FX",
+                "INS_BUDGETS",
+                "INS_RECURRING",
+                "INS_GOALS",
+                "INS_GOAL_CONTRIBS",
+                "INS_LOANS",
                 "INS_TX",
+                "INS_LOAN_PAYMENTS",
                 "INS_SPLITS",
                 "INS_CROSS_REFS",
                 "INS_CHECKINS",
@@ -117,6 +177,86 @@ class BackupAndCsvPortabilityTest {
         )
         assertEquals(42L, fakeTransactions.txItems.single().id)
         assertEquals("ข้าวผัด, spicy \"extra\"", fakeTransactions.txItems.single().note)
+    }
+
+    @Test
+    fun backupJsonV3_restoresCleanlyIntoV4WithDefaultIsPotAndEmptyPhase2Tables() = runBlocking {
+        val v3Json = """
+            {
+              "schemaVersion": 3,
+              "exportedAtMillis": 1798000000000,
+              "accounts": [
+                {
+                  "id": 1,
+                  "name": "Cash",
+                  "type": "CASH",
+                  "openingBalanceMinor": 50000,
+                  "currencyCode": "THB",
+                  "colorHex": "#16A34A",
+                  "iconName": "wallet",
+                  "sortOrder": 0,
+                  "isArchived": false
+                }
+              ],
+              "categories": [
+                {
+                  "id": 1,
+                  "name": "Food & Dining",
+                  "type": "EXPENSE",
+                  "parentCategoryId": null,
+                  "iconName": "food",
+                  "colorHex": "#EA580C",
+                  "sortOrder": 0,
+                  "isArchived": false,
+                  "isPinnedToWidget": true
+                }
+              ],
+              "tags": [],
+              "transactions": [
+                {
+                  "id": 10,
+                  "type": "EXPENSE",
+                  "amountMinor": 6500,
+                  "accountId": 1,
+                  "categoryId": 1,
+                  "note": "Legacy v3 entry",
+                  "timestampMillis": 1798000000000,
+                  "hasTime": true,
+                  "currencyCode": "THB",
+                  "isSplit": false
+                }
+              ],
+              "splits": [],
+              "transactionTags": [],
+              "dailyCheckIns": [],
+              "legacyUnknownKey": "ignored"
+            }
+        """.trimIndent()
+
+        val trace = mutableListOf<String>()
+        val fakeAccounts = RecordingAccountDao(trace)
+        val fakeCategories = RecordingCategoryDao(trace)
+        val fakeTags = RecordingTagDao(trace)
+        val fakeTx = RecordingTransactionDao(trace)
+        val fakeCheckIns = RecordingDailyCheckInDao(trace)
+        val fakeBudgets = RecordingBudgetDao(trace)
+
+        val repo = BackupRepository(
+            accountDao = fakeAccounts,
+            categoryDao = fakeCategories,
+            tagDao = fakeTags,
+            transactionDao = fakeTx,
+            dailyCheckInDao = fakeCheckIns,
+            budgetDao = fakeBudgets,
+        )
+
+        val result = repo.restoreBackupJson(v3Json)
+        assertTrue("Expected v3 backup restore to succeed: ${result.exceptionOrNull()}", result.isSuccess)
+        assertEquals(1, fakeAccounts.items.size)
+        assertFalse(fakeAccounts.items.single().isPot)
+        assertEquals(1, fakeTx.txItems.size)
+        assertEquals(6500L, fakeTx.txItems.single().amountMinor)
+        assertTrue(fakeBudgets.items.isEmpty())
     }
 
     @Test
@@ -365,4 +505,91 @@ private class RecordingDailyCheckInDao(private val trace: MutableList<String>) :
         trace.add("DEL_CHECKINS")
         items.clear()
     }
+}
+
+private class RecordingBudgetDao(private val trace: MutableList<String>) : BudgetDao {
+    val items = mutableListOf<BudgetEntity>()
+    override fun observeAll(): Flow<List<BudgetEntity>> = MutableStateFlow(items.toList())
+    override fun observeActive(): Flow<List<BudgetEntity>> = MutableStateFlow(items.filter { !it.isArchived })
+    override suspend fun getAllSync(): List<BudgetEntity> = items.toList()
+    override suspend fun getActiveSync(): List<BudgetEntity> = items.filter { !it.isArchived }
+    override suspend fun getById(id: Long): BudgetEntity? = items.firstOrNull { it.id == id }
+    override suspend fun insert(budget: BudgetEntity): Long { items.add(budget); return budget.id }
+    override suspend fun insertAllReplace(budgets: List<BudgetEntity>) { trace.add("INS_BUDGETS"); items.addAll(budgets) }
+    override suspend fun update(budget: BudgetEntity) = Unit
+    override suspend fun deleteById(id: Long) { items.removeAll { it.id == id } }
+    override suspend fun deleteAll() { trace.add("DEL_BUDGETS"); items.clear() }
+}
+
+private class RecordingRecurringRuleDao(private val trace: MutableList<String>) : RecurringRuleDao {
+    val items = mutableListOf<RecurringRuleEntity>()
+    override fun observeAll(): Flow<List<RecurringRuleEntity>> = MutableStateFlow(items.toList())
+    override suspend fun getAllSync(): List<RecurringRuleEntity> = items.toList()
+    override suspend fun getActiveSync(): List<RecurringRuleEntity> = items.filter { !it.isPaused }
+    override suspend fun getById(id: Long): RecurringRuleEntity? = items.firstOrNull { it.id == id }
+    override suspend fun insert(rule: RecurringRuleEntity): Long { items.add(rule); return rule.id }
+    override suspend fun insertAllReplace(rules: List<RecurringRuleEntity>) { trace.add("INS_RECURRING"); items.addAll(rules) }
+    override suspend fun update(rule: RecurringRuleEntity) = Unit
+    override suspend fun deleteById(id: Long) { items.removeAll { it.id == id } }
+    override suspend fun deleteAll() { trace.add("DEL_RECURRING"); items.clear() }
+}
+
+private class RecordingSavingsGoalDao(private val trace: MutableList<String>) : SavingsGoalDao {
+    val goalItems = mutableListOf<SavingsGoalEntity>()
+    val contribItems = mutableListOf<GoalContributionEntity>()
+    override fun observeAllWithContributions(): Flow<List<SavingsGoalWithContributions>> = MutableStateFlow(emptyList())
+    override suspend fun getAllGoalsSync(): List<SavingsGoalEntity> = goalItems.toList()
+    override suspend fun getById(id: Long): SavingsGoalEntity? = goalItems.firstOrNull { it.id == id }
+    override suspend fun getAllContributionsSync(): List<GoalContributionEntity> = contribItems.toList()
+    override suspend fun insertGoal(goal: SavingsGoalEntity): Long { goalItems.add(goal); return goal.id }
+    override suspend fun insertAllGoalsReplace(goals: List<SavingsGoalEntity>) { trace.add("INS_GOALS"); goalItems.addAll(goals) }
+    override suspend fun updateGoal(goal: SavingsGoalEntity) = Unit
+    override suspend fun updateAllGoals(goals: List<SavingsGoalEntity>) = Unit
+    override suspend fun deleteGoalById(id: Long) { goalItems.removeAll { it.id == id } }
+    override suspend fun insertContribution(contribution: GoalContributionEntity): Long { contribItems.add(contribution); return contribution.id }
+    override suspend fun insertAllContributionsReplace(contributions: List<GoalContributionEntity>) { trace.add("INS_GOAL_CONTRIBS"); contribItems.addAll(contributions) }
+    override suspend fun deleteContributionById(id: Long) { contribItems.removeAll { it.id == id } }
+    override suspend fun deleteAllContributions() { trace.add("DEL_GOAL_CONTRIBS"); contribItems.clear() }
+    override suspend fun deleteAllGoals() { trace.add("DEL_GOALS"); goalItems.clear() }
+}
+
+private class RecordingLoanDao(private val trace: MutableList<String>) : LoanDao {
+    val loanItems = mutableListOf<LoanEntity>()
+    val paymentItems = mutableListOf<LoanPaymentEntity>()
+    override fun observeAllWithPayments(): Flow<List<LoanWithPayments>> = MutableStateFlow(emptyList())
+    override suspend fun getActiveWithPaymentsSync(): List<LoanWithPayments> = emptyList()
+    override suspend fun getAllLoansSync(): List<LoanEntity> = loanItems.toList()
+    override suspend fun getById(id: Long): LoanEntity? = loanItems.firstOrNull { it.id == id }
+    override suspend fun getAllPaymentsSync(): List<LoanPaymentEntity> = paymentItems.toList()
+    override suspend fun getPaymentsForLoanSync(loanId: Long): List<LoanPaymentEntity> = paymentItems.filter { it.loanId == loanId }
+    override suspend fun insertLoan(loan: LoanEntity): Long { loanItems.add(loan); return loan.id }
+    override suspend fun insertAllLoansReplace(loans: List<LoanEntity>) { trace.add("INS_LOANS"); loanItems.addAll(loans) }
+    override suspend fun updateLoan(loan: LoanEntity) = Unit
+    override suspend fun deleteLoanById(id: Long) { loanItems.removeAll { it.id == id } }
+    override suspend fun insertPayment(payment: LoanPaymentEntity): Long { paymentItems.add(payment); return payment.id }
+    override suspend fun insertAllPaymentsReplace(payments: List<LoanPaymentEntity>) { trace.add("INS_LOAN_PAYMENTS"); paymentItems.addAll(payments) }
+    override suspend fun deletePaymentById(id: Long) { paymentItems.removeAll { it.id == id } }
+    override suspend fun deleteAllPayments() { trace.add("DEL_LOAN_PAYMENTS"); paymentItems.clear() }
+    override suspend fun deleteAllLoans() { trace.add("DEL_LOANS"); loanItems.clear() }
+}
+
+private class RecordingTripDao(private val trace: MutableList<String>) : TripDao {
+    val items = mutableListOf<TripEntity>()
+    override fun observeAll(): Flow<List<TripEntity>> = MutableStateFlow(items.toList())
+    override suspend fun getAllSync(): List<TripEntity> = items.toList()
+    override suspend fun insert(trip: TripEntity): Long { items.add(trip); return trip.id }
+    override suspend fun insertAllReplace(trips: List<TripEntity>) { trace.add("INS_TRIPS"); items.addAll(trips) }
+    override suspend fun update(trip: TripEntity) = Unit
+    override suspend fun deleteById(id: Long) { items.removeAll { it.id == id } }
+    override suspend fun deleteAll() { trace.add("DEL_TRIPS"); items.clear() }
+}
+
+private class RecordingFxRateDao(private val trace: MutableList<String>) : FxRateDao {
+    val items = mutableListOf<FxRateCacheEntity>()
+    override fun observeAll(): Flow<List<FxRateCacheEntity>> = MutableStateFlow(items.toList())
+    override suspend fun getAllSync(): List<FxRateCacheEntity> = items.toList()
+    override suspend fun getByPairKey(pairKey: String): FxRateCacheEntity? = items.firstOrNull { it.pairKey == pairKey }
+    override suspend fun upsert(rate: FxRateCacheEntity) { items.removeAll { it.pairKey == rate.pairKey }; items.add(rate) }
+    override suspend fun insertAllReplace(rates: List<FxRateCacheEntity>) { trace.add("INS_FX"); items.addAll(rates) }
+    override suspend fun deleteAll() { trace.add("DEL_FX"); items.clear() }
 }

@@ -34,6 +34,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.expensetracker.app.ui.AppViewModel
 import com.expensetracker.app.ui.screens.addedit.AddEditTransactionScreen
 import com.expensetracker.app.ui.screens.home.HomeScreen
+import com.expensetracker.app.ui.screens.plan.BudgetsScreen
+import com.expensetracker.app.ui.screens.plan.LoansScreen
+import com.expensetracker.app.ui.screens.plan.PlanningHubScreen
+import com.expensetracker.app.ui.screens.plan.RecurringScreen
+import com.expensetracker.app.ui.screens.plan.SavingsGoalsScreen
 import com.expensetracker.app.ui.screens.reports.ReportsScreen
 import com.expensetracker.app.ui.screens.settings.ManageAccountsScreen
 import com.expensetracker.app.ui.screens.settings.ManageCategoriesScreen
@@ -44,6 +49,7 @@ import com.expensetracker.app.ui.theme.ExpenseTrackerTheme
 private enum class MainTab(val label: String) {
     HOME("Home"),
     TRANSACTIONS("History"),
+    PLAN("Plan"),
     REPORTS("Reports"),
     SETTINGS("Settings"),
 }
@@ -53,6 +59,10 @@ private enum class OverlayRoute {
     ADD_EDIT,
     MANAGE_CATEGORIES,
     MANAGE_ACCOUNTS,
+    BUDGETS,
+    RECURRING,
+    SAVINGS_GOALS,
+    LOANS,
 }
 
 class MainActivity : ComponentActivity() {
@@ -116,14 +126,14 @@ class MainActivity : ComponentActivity() {
                             },
                             onCreateCategory = viewModel::createCategory,
                             onCreateTag = viewModel::createTag,
-                            onSave = { existingId, prevTs, type, amountMinor, accountId, categoryId, subCategoryId, refundForCatId, payee, note, ts, hasTime, isSplit, splits, tagIds, onResult ->
+                            onSave = { existingId, prevTs, type, amountMinor, accountId, toAccountId, categoryId, subCategoryId, refundForCatId, payee, note, ts, hasTime, isSplit, splits, tagIds, transferFeeMinor, onResult ->
                                 viewModel.saveTransaction(
                                     existingId = existingId,
                                     previousTimestampMillis = prevTs,
                                     type = type,
                                     amountMinor = amountMinor,
                                     accountId = accountId,
-                                    toAccountId = null,
+                                    toAccountId = toAccountId,
                                     categoryId = categoryId,
                                     subCategoryId = subCategoryId,
                                     refundForCategoryId = refundForCatId,
@@ -134,6 +144,7 @@ class MainActivity : ComponentActivity() {
                                     isSplit = isSplit,
                                     splits = splits,
                                     tagIds = tagIds,
+                                    transferFeeMinor = transferFeeMinor,
                                     onResult = onResult,
                                 )
                             },
@@ -166,6 +177,43 @@ class MainActivity : ComponentActivity() {
                         onArchiveAccount = viewModel::archiveAccount,
                     )
 
+                    OverlayRoute.BUDGETS -> BudgetsScreen(
+                        uiState = uiState,
+                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onSaveBudget = viewModel::saveBudget,
+                        onDeleteBudget = viewModel::deleteBudget,
+                        onSetMoneyPlanSplit = viewModel::setMoneyPlanSplit,
+                        onSetCategoryBucket = viewModel::setCategoryBucket,
+                        onSetSafeToSpendEnabled = viewModel::setSafeToSpendEnabled,
+                    )
+
+                    OverlayRoute.RECURRING -> RecurringScreen(
+                        uiState = uiState,
+                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onSaveRule = viewModel::saveRecurringRule,
+                        onTogglePaused = viewModel::toggleRecurringPaused,
+                        onBackfillRule = viewModel::backfillRecurringRule,
+                        onDeleteRule = viewModel::deleteRecurringRule,
+                    )
+
+                    OverlayRoute.SAVINGS_GOALS -> SavingsGoalsScreen(
+                        uiState = uiState,
+                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onSaveGoal = viewModel::saveSavingsGoal,
+                        onAddContribution = viewModel::addGoalContribution,
+                        onMoveGoal = viewModel::moveSavingsGoal,
+                        onDeleteGoal = viewModel::deleteSavingsGoal,
+                    )
+
+                    OverlayRoute.LOANS -> LoansScreen(
+                        uiState = uiState,
+                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onSaveLoan = viewModel::saveLoan,
+                        onRecordPayment = viewModel::recordLoanPayment,
+                        onToggleClosed = viewModel::toggleLoanClosed,
+                        onDeleteLoan = viewModel::deleteLoan,
+                    )
+
                     OverlayRoute.NONE -> Scaffold(
                         contentWindowInsets = WindowInsets(0, 0, 0, 0),
                         bottomBar = {
@@ -193,6 +241,18 @@ class MainActivity : ComponentActivity() {
                                         )
                                     },
                                     label = { Text(MainTab.TRANSACTIONS.label) },
+                                )
+                                NavigationBarItem(
+                                    selected = currentTab == MainTab.PLAN,
+                                    onClick = { currentTab = MainTab.PLAN },
+                                    icon = {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_plan),
+                                            contentDescription = "Plan",
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    },
+                                    label = { Text(MainTab.PLAN.label) },
                                 )
                                 NavigationBarItem(
                                     selected = currentTab == MainTab.REPORTS,
@@ -236,6 +296,7 @@ class MainActivity : ComponentActivity() {
                                     onToggleHideBalances = viewModel::toggleHideBalances,
                                     onMarkNothingSpentToday = viewModel::markNothingSpentToday,
                                     onOpenSettings = { currentTab = MainTab.SETTINGS },
+                                    onOpenBudgets = { overlayRoute = OverlayRoute.BUDGETS },
                                     onAddTransaction = {
                                         editingTxId = null
                                         overlayRoute = OverlayRoute.ADD_EDIT
@@ -263,6 +324,15 @@ class MainActivity : ComponentActivity() {
                                     onExportFilteredCsv = { uri, filtered, onResult ->
                                         viewModel.exportCsvToUri(uri, filtered, onResult)
                                     },
+                                )
+
+                                MainTab.PLAN -> PlanningHubScreen(
+                                    uiState = uiState,
+                                    onOpenBudgets = { overlayRoute = OverlayRoute.BUDGETS },
+                                    onOpenRecurring = { overlayRoute = OverlayRoute.RECURRING },
+                                    onOpenSavingsGoals = { overlayRoute = OverlayRoute.SAVINGS_GOALS },
+                                    onOpenLoans = { overlayRoute = OverlayRoute.LOANS },
+                                    onOpenAccountsAndPots = { overlayRoute = OverlayRoute.MANAGE_ACCOUNTS },
                                 )
 
                                 MainTab.REPORTS -> ReportsScreen(

@@ -1,5 +1,6 @@
 package com.expensetracker.app.ui.screens.home
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,6 +25,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -39,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -67,6 +70,7 @@ fun HomeScreen(
     onToggleHideBalances: () -> Unit,
     onMarkNothingSpentToday: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenBudgets: () -> Unit,
     onAddTransaction: () -> Unit,
     onEditTransaction: (TransactionWithDetails) -> Unit,
     onDeleteTransaction: (TransactionWithDetails) -> Unit,
@@ -138,7 +142,17 @@ fun HomeScreen(
             }
 
             item(key = "summary_header") {
-                HomeSummaryCard(uiState = uiState)
+                HomeSummaryCard(uiState = uiState, onOpenBudgets = onOpenBudgets)
+            }
+
+            val moneyPlan = uiState.moneyPlanSummary
+            if (uiState.preferences.moneyPlan.safeToSpendEnabled && moneyPlan != null) {
+                item(key = "money_plan_card") {
+                    MoneyPlanMiniCard(
+                        uiState = uiState,
+                        onClick = onOpenBudgets,
+                    )
+                }
             }
 
             item(key = "streak_card") {
@@ -191,7 +205,7 @@ fun HomeScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Tap + to record an expense, income, or refund.",
+                                text = "Tap + to record an expense, income, transfer, or refund.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -216,10 +230,16 @@ fun HomeScreen(
 }
 
 @Composable
-private fun HomeSummaryCard(uiState: AppUiState) {
+private fun HomeSummaryCard(
+    uiState: AppUiState,
+    onOpenBudgets: () -> Unit,
+) {
     val flow = uiState.homeCashFlow
-    val isBalanceMode = uiState.preferences.homeLayoutMode == HomeLayoutMode.BALANCE
+    val layoutMode = uiState.preferences.homeLayoutMode
     val displayBalance = flow.netSavingsMinor + uiState.homeCarryOverMinor
+
+    val activeBudgets = uiState.budgetStatuses.filter { !it.budget.isArchived }
+    val primaryBudget = activeBudgets.firstOrNull { it.budget.categoryId == null } ?: activeBudgets.firstOrNull()
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -228,46 +248,106 @@ private fun HomeSummaryCard(uiState: AppUiState) {
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
-            Text(
-                text = if (isBalanceMode) "Net Balance (${uiState.homeWindow.label})" else "Spending (${uiState.homeWindow.label})",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = MoneyFormatter.format(
-                    if (isBalanceMode) displayBalance else flow.netExpenseMinor,
-                    uiState.formatConfig,
-                ),
-                style = MaterialTheme.typography.headlineLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-
-            if (isBalanceMode) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    SummaryMiniStat(
-                        label = "Income",
-                        value = MoneyFormatter.format(flow.totalIncomeMinor, uiState.formatConfig),
-                        valueColor = Color(0xFF16A34A),
-                        modifier = Modifier.weight(1f),
-                    )
-                    SummaryMiniStat(
-                        label = "Net Spend",
-                        value = MoneyFormatter.format(flow.netExpenseMinor, uiState.formatConfig),
-                        valueColor = Color(0xFFDC2626),
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (uiState.preferences.carryOverBalance && uiState.homeCarryOverMinor != 0L) {
-                        SummaryMiniStat(
-                            label = "Carry-over",
-                            value = MoneyFormatter.format(uiState.homeCarryOverMinor, uiState.formatConfig),
-                            valueColor = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f),
+            when (layoutMode) {
+                HomeLayoutMode.BUDGET -> {
+                    if (primaryBudget != null) {
+                        Text(
+                            text = "Left to Spend · ${primaryBudget.budget.name} (${primaryBudget.window.label})",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        val remColor = if (primaryBudget.remainingMinor >= 0L) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            Color(0xFFDC2626)
+                        }
+                        Text(
+                            text = MoneyFormatter.format(primaryBudget.remainingMinor, uiState.formatConfig),
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = remColor,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            progress = { primaryBudget.utilizationRatio.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = when {
+                                primaryBudget.percentUsed >= 100 -> Color(0xFFDC2626)
+                                primaryBudget.percentUsed >= 80 -> Color(0xFFD97706)
+                                else -> MaterialTheme.colorScheme.primary
+                            },
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "${MoneyFormatter.format(primaryBudget.spentMinor, uiState.formatConfig)} spent of ${MoneyFormatter.format(primaryBudget.effectiveLimitMinor, uiState.formatConfig)} (${primaryBudget.percentUsed}%)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Text(
+                            text = "No Active Budget",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Tap below to set an overall or category budget.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        AssistChip(onClick = onOpenBudgets, label = { Text("Create Budget") })
+                    }
+                }
+
+                HomeLayoutMode.BALANCE,
+                HomeLayoutMode.SPENDING_ONLY,
+                -> {
+                    val isBalanceMode = layoutMode == HomeLayoutMode.BALANCE
+                    Text(
+                        text = if (isBalanceMode) "Net Balance (${uiState.homeWindow.label})" else "Spending (${uiState.homeWindow.label})",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = MoneyFormatter.format(
+                            if (isBalanceMode) displayBalance else flow.netExpenseMinor,
+                            uiState.formatConfig,
+                        ),
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+
+                    if (isBalanceMode) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            SummaryMiniStat(
+                                label = "Income",
+                                value = MoneyFormatter.format(flow.totalIncomeMinor, uiState.formatConfig),
+                                valueColor = Color(0xFF16A34A),
+                                modifier = Modifier.weight(1f),
+                            )
+                            SummaryMiniStat(
+                                label = "Net Spend",
+                                value = MoneyFormatter.format(flow.netExpenseMinor, uiState.formatConfig),
+                                valueColor = Color(0xFFDC2626),
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (uiState.preferences.carryOverBalance && uiState.homeCarryOverMinor != 0L) {
+                                SummaryMiniStat(
+                                    label = "Carry-over",
+                                    value = MoneyFormatter.format(uiState.homeCarryOverMinor, uiState.formatConfig),
+                                    valueColor = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -292,6 +372,67 @@ private fun HomeSummaryCard(uiState: AppUiState) {
                 Spacer(modifier = Modifier.height(14.dp))
                 CategoryStackedBar(rows = uiState.homeBreakdown)
             }
+        }
+    }
+}
+
+@Composable
+private fun MoneyPlanMiniCard(
+    uiState: AppUiState,
+    onClick: () -> Unit,
+) {
+    val plan = uiState.moneyPlanSummary ?: return
+    val prefs = uiState.preferences.moneyPlan
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 1.dp,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_plan),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Safe to spend today",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Text(
+                    text = "${MoneyFormatter.format(plan.dailySafeToSpendMinor, uiState.formatConfig)} / day",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = buildString {
+                    append("Plan ${prefs.needsPct}/${prefs.wantsPct}/${prefs.savingsPct}")
+                    if (plan.upcomingBillsAndLoansMinor > 0L) {
+                        append(" · Upcoming bills ")
+                        append(MoneyFormatter.format(plan.upcomingBillsAndLoansMinor, uiState.formatConfig))
+                    }
+                    append(" · ${plan.daysRemainingInMonth}d left")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

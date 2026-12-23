@@ -114,13 +114,17 @@ fun TransactionRowCard(
     val subCat = categoriesById[tx.subCategoryId]
     val account = accountsById[tx.accountId]
 
+    val toAccount = tx.toAccountId?.let { accountsById[it] }
+
     val iconRes = when {
+        tx.type == TransactionType.TRANSFER -> R.drawable.ic_transfer
         tx.isSplit -> R.drawable.ic_split
         tx.type == TransactionType.REFUND -> R.drawable.ic_refund
         cat != null -> CategoryVisuals.iconResFor(cat.iconName)
         else -> R.drawable.ic_other
     }
     val accent = when {
+        tx.type == TransactionType.TRANSFER -> Color(0xFF2563EB)
         tx.type == TransactionType.INCOME -> Color(0xFF16A34A)
         tx.type == TransactionType.REFUND -> Color(0xFF0891B2)
         cat != null -> CategoryVisuals.parseColorHex(cat.colorHex)
@@ -128,6 +132,11 @@ fun TransactionRowCard(
     }
 
     val categoryDisplay = when {
+        tx.type == TransactionType.TRANSFER -> {
+            val fromName = account?.name ?: "Account"
+            val toName = toAccount?.name ?: "Account"
+            "$fromName → $toName"
+        }
         tx.isSplit -> "Split (${detail.splits.size})"
         tx.type == TransactionType.REFUND -> "Refund · ${cat?.name ?: "Expense"}"
         subCat != null && cat != null -> "${cat.name} › ${subCat.name}"
@@ -135,9 +144,12 @@ fun TransactionRowCard(
         else -> tx.type.label
     }
 
-    val title = tx.payeeName?.takeIf { it.isNotBlank() }
-        ?: tx.note?.takeIf { it.isNotBlank() }
-        ?: categoryDisplay
+    val title = when {
+        tx.type == TransactionType.TRANSFER -> tx.note?.takeIf { it.isNotBlank() } ?: categoryDisplay
+        else -> tx.payeeName?.takeIf { it.isNotBlank() }
+            ?: tx.note?.takeIf { it.isNotBlank() }
+            ?: categoryDisplay
+    }
 
     val timestampText = PeriodWindowCalculator.formatTransactionTimestamp(
         timestampMillis = tx.timestampMillis,
@@ -148,9 +160,10 @@ fun TransactionRowCard(
     val amountPrefix = when (tx.type) {
         TransactionType.INCOME, TransactionType.REFUND -> "+"
         TransactionType.EXPENSE -> "-"
-        TransactionType.TRANSFER -> ""
+        TransactionType.TRANSFER -> "⇄ "
     }
     val amountColor = when (tx.type) {
+        TransactionType.TRANSFER -> Color(0xFF2563EB)
         TransactionType.INCOME -> Color(0xFF16A34A)
         TransactionType.REFUND -> Color(0xFF0891B2)
         else -> MaterialTheme.colorScheme.onSurface

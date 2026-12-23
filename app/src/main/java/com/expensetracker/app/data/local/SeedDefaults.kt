@@ -104,10 +104,10 @@ object SeedDefaults {
     fun seedSql(db: SupportSQLiteDatabase) {
         db.execSQL(
             """
-            INSERT OR IGNORE INTO `accounts` (`id`, `name`, `type`, `openingBalanceMinor`, `currencyCode`, `colorHex`, `iconName`, `sortOrder`, `isArchived`) VALUES
-                (1, 'Cash', 'CASH', 0, 'THB', '#16A34A', 'wallet', 0, 0),
-                (2, 'Bank / PromptPay', 'BANK', 0, 'THB', '#0284C7', 'bank', 1, 0),
-                (3, 'Credit Card', 'CREDIT_CARD', 0, 'THB', '#7C3AED', 'credit_card', 2, 0)
+            INSERT OR IGNORE INTO `accounts` (`id`, `name`, `type`, `openingBalanceMinor`, `currencyCode`, `colorHex`, `iconName`, `sortOrder`, `isArchived`, `isPot`) VALUES
+                (1, 'Cash', 'CASH', 0, 'THB', '#16A34A', 'wallet', 0, 0, 0),
+                (2, 'Bank / PromptPay', 'BANK', 0, 'THB', '#0284C7', 'bank', 1, 0, 0),
+                (3, 'Credit Card', 'CREDIT_CARD', 0, 'THB', '#7C3AED', 'credit_card', 2, 0, 0)
             """.trimIndent(),
         )
         // Insert parent categories first to satisfy self-referencing FK.

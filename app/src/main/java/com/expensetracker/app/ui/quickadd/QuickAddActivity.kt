@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -118,23 +117,27 @@ class QuickAddActivity : ComponentActivity() {
                             onResult(container.categoryRepository.createCategory(name, type, parentId, icon, color))
                         }
                     },
-                    onSave = { txType, amountMinor, accountId, categoryId, subCategoryId, refundCatId, note ->
+                    onSave = { txType, amountMinor, accountId, toAccountId, categoryId, subCategoryId, refundCatId, note ->
                         if (isSaving) return@QuickAddBottomSheet
                         isSaving = true
+                        val accountsById = accounts.associateBy { it.id }
                         lifecycleScope.launch {
                             try {
                                 container.transactionRepository.saveTransaction(
                                     type = txType,
                                     amountMinor = amountMinor,
                                     accountId = accountId,
-                                    categoryId = if (txType == TransactionType.REFUND) null else categoryId,
-                                    subCategoryId = subCategoryId,
+                                    toAccountId = toAccountId,
+                                    categoryId = if (txType == TransactionType.REFUND || txType == TransactionType.TRANSFER) null else categoryId,
+                                    subCategoryId = if (txType == TransactionType.TRANSFER) null else subCategoryId,
                                     refundForCategoryId = refundCatId,
                                     payeeName = null,
                                     note = note,
                                     timestampMillis = System.currentTimeMillis(),
                                     hasTime = true,
                                     currencyCode = prefs.currencyCode,
+                                    fromAccountName = accountsById[accountId]?.name,
+                                    toAccountName = toAccountId?.let { accountsById[it]?.name },
                                 )
                             } finally {
                                 closeOverlay()
@@ -194,10 +197,14 @@ private fun QuickAddBottomSheet(
     isSaving: Boolean,
     onDismiss: () -> Unit,
     onCreateCategory: (String, CategoryType, Long?, String, String, (Result<CategoryEntity>) -> Unit) -> Unit,
-    onSave: (TransactionType, Long, Long, Long?, Long?, Long?, String?) -> Unit,
+    onSave: (TransactionType, Long, Long, Long?, Long?, Long?, Long?, String?) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var isIncome by remember(launchKey) { mutableStateOf(false) }
+    // 0 = Expense, 1 = Income, 2 = Transfer
+    var tabIndex by remember(launchKey) { mutableIntStateOf(0) }
+    val isIncome = tabIndex == 1
+    val isTransfer = tabIndex == 2
+
     var isRefund by remember(launchKey) { mutableStateOf(false) }
     var selectedCategoryId by remember(initialCategoryId, launchKey) { mutableLongStateOf(initialCategoryId) }
     var selectedSubCategoryId by remember(launchKey) { mutableStateOf<Long?>(null) }
@@ -207,6 +214,9 @@ private fun QuickAddBottomSheet(
                 ?: accounts.firstOrNull()?.id
                 ?: SeedDefaults.CASH_ACCOUNT_ID,
         )
+    }
+    var selectedToAccountId by remember(accounts, launchKey) {
+        mutableStateOf(accounts.firstOrNull { it.id != selectedAccountId }?.id)
     }
     var amountText by remember(launchKey) { mutableStateOf("") }
     var noteText by remember(launchKey) { mutableStateOf("") }
@@ -247,9 +257,12 @@ private fun QuickAddBottomSheet(
         if (minor == null || minor <= 0L) {
             showAmountError = true
             runCatching { focusRequester.requestFocus() }
+        } else if (isTransfer && (selectedToAccountId == null || selectedToAccountId == selectedAccountId)) {
+            showAmountError = true
         } else {
             keyboardController?.hide()
             val txType = when {
+                isTransfer -> TransactionType.TRANSFER
                 isIncome && isRefund -> TransactionType.REFUND
                 isIncome -> TransactionType.INCOME
                 else -> TransactionType.EXPENSE
@@ -258,8 +271,9 @@ private fun QuickAddBottomSheet(
                 txType,
                 minor,
                 selectedAccountId,
-                if (txType == TransactionType.REFUND) null else effectiveParentId,
-                selectedSubCategoryId,
+                if (txType == TransactionType.TRANSFER) selectedToAccountId else null,
+                if (txType == TransactionType.REFUND || txType == TransactionType.TRANSFER) null else effectiveParentId,
+                if (txType == TransactionType.TRANSFER) null else selectedSubCategoryId,
                 if (txType == TransactionType.REFUND) effectiveParentId else null,
                 noteText.trim().ifBlank { null },
             )
@@ -282,22 +296,34 @@ private fun QuickAddBottomSheet(
         ) {
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 SegmentedButton(
-                    selected = !isIncome,
+                    selected = tabIndex == 0,
                     onClick = {
-                        isIncome = false
+                        tabIndex = 0
                         isRefund = false
                         selectedSubCategoryId = null
                     },
-                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                    shape = SegmentedButtonDefaults.itemShape(0, 3),
                 ) { Text("Expense") }
                 SegmentedButton(
-                    selected = isIncome,
+                    selected = tabIndex == 1,
                     onClick = {
-                        isIncome = true
+                        tabIndex = 1
                         selectedSubCategoryId = null
                     },
-                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                    shape = SegmentedButtonDefaults.itemShape(1, 3),
                 ) { Text("Income") }
+                SegmentedButton(
+                    selected = tabIndex == 2,
+                    onClick = {
+                        tabIndex = 2
+                        isRefund = false
+                        selectedSubCategoryId = null
+                        if (selectedToAccountId == null || selectedToAccountId == selectedAccountId) {
+                            selectedToAccountId = accounts.firstOrNull { it.id != selectedAccountId }?.id
+                        }
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(2, 3),
+                ) { Text("Transfer") }
             }
 
             if (isIncome) {
@@ -311,36 +337,38 @@ private fun QuickAddBottomSheet(
                 }
             }
 
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                groups.forEach { g ->
-                    FilterChip(
-                        selected = effectiveParentId == g.parent.id,
+            if (!isTransfer) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    groups.forEach { g ->
+                        FilterChip(
+                            selected = effectiveParentId == g.parent.id,
+                            onClick = {
+                                selectedCategoryId = g.parent.id
+                                selectedSubCategoryId = null
+                            },
+                            label = { Text(g.parent.name) },
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(CategoryVisuals.iconResFor(g.parent.iconName)),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            },
+                        )
+                    }
+                    AssistChip(
                         onClick = {
-                            selectedCategoryId = g.parent.id
-                            selectedSubCategoryId = null
+                            newCategoryError = null
+                            showNewCategoryDialog = true
                         },
-                        label = { Text(g.parent.name) },
-                        leadingIcon = {
-                            Icon(
-                                painter = painterResource(CategoryVisuals.iconResFor(g.parent.iconName)),
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        },
+                        label = { Text("+ New") },
+                        leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp)) },
                     )
                 }
-                AssistChip(
-                    onClick = {
-                        newCategoryError = null
-                        showNewCategoryDialog = true
-                    },
-                    label = { Text("+ New") },
-                    leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                )
             }
 
             Row(
@@ -350,9 +378,29 @@ private fun QuickAddBottomSheet(
                 accounts.forEach { acc ->
                     FilterChip(
                         selected = selectedAccountId == acc.id,
-                        onClick = { selectedAccountId = acc.id },
-                        label = { Text(acc.name) },
+                        onClick = {
+                            selectedAccountId = acc.id
+                            if (selectedToAccountId == acc.id) {
+                                selectedToAccountId = accounts.firstOrNull { it.id != acc.id }?.id
+                            }
+                        },
+                        label = { Text(if (isTransfer) "From: ${acc.name}" else acc.name) },
                     )
+                }
+            }
+
+            if (isTransfer) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    accounts.filter { it.id != selectedAccountId }.forEach { acc ->
+                        FilterChip(
+                            selected = selectedToAccountId == acc.id,
+                            onClick = { selectedToAccountId = acc.id },
+                            label = { Text("To: ${acc.name}") },
+                        )
+                    }
                 }
             }
 

@@ -56,7 +56,8 @@ interface TransactionDao {
 
     @Query(
         "SELECT COUNT(*) FROM transactions " +
-            "WHERE timestampMillis >= :startInclusive AND timestampMillis < :endExclusive",
+            "WHERE timestampMillis >= :startInclusive AND timestampMillis < :endExclusive " +
+            "AND (note IS NULL OR note NOT LIKE 'Transfer fee:%')",
     )
     suspend fun countBetweenSync(
         startInclusive: Long,

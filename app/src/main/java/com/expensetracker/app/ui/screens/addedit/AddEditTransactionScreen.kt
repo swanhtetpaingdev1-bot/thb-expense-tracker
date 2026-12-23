@@ -119,6 +119,7 @@ fun AddEditTransactionScreen(
         type: TransactionType,
         amountMinor: Long,
         accountId: Long,
+        toAccountId: Long?,
         categoryId: Long?,
         subCategoryId: Long?,
         refundForCategoryId: Long?,
@@ -129,6 +130,7 @@ fun AddEditTransactionScreen(
         isSplit: Boolean,
         splits: List<SplitDraft>,
         tagIds: List<Long>,
+        transferFeeMinor: Long,
         onResult: (Result<Long>) -> Unit,
     ) -> Unit,
     onDelete: (() -> Unit)? = null,
@@ -138,21 +140,41 @@ fun AddEditTransactionScreen(
     val zoneId = ZoneId.systemDefault()
 
     val existingTx = editing?.transaction
-    var isIncomeTab by remember(editing) {
-        mutableStateOf(existingTx?.type == TransactionType.INCOME || existingTx?.type == TransactionType.REFUND)
+    // 0 = Expense, 1 = Income (with Refund toggle), 2 = Transfer
+    var selectedTabIndex by remember(editing) {
+        mutableIntStateOf(
+            when (existingTx?.type) {
+                TransactionType.INCOME, TransactionType.REFUND -> 1
+                TransactionType.TRANSFER -> 2
+                else -> 0
+            },
+        )
     }
+    val isExpenseTab = selectedTabIndex == 0
+    val isIncomeTab = selectedTabIndex == 1
+    val isTransferTab = selectedTabIndex == 2
+
     var isRefund by remember(editing) {
         mutableStateOf(existingTx?.type == TransactionType.REFUND)
     }
     var amountText by remember(editing) {
         mutableStateOf(existingTx?.let { MoneyFormatter.minorToEditableInput(it.amountMinor) } ?: "")
     }
+    var transferFeeText by remember(editing) { mutableStateOf("") }
+
+    val activeAccounts = accounts.filter { !it.isArchived }
     var selectedAccountId by remember(editing, defaultAccountId) {
         mutableLongStateOf(
             existingTx?.accountId
-                ?: accounts.firstOrNull { it.id == defaultAccountId && !it.isArchived }?.id
-                ?: accounts.firstOrNull { !it.isArchived }?.id
+                ?: activeAccounts.firstOrNull { it.id == defaultAccountId }?.id
+                ?: activeAccounts.firstOrNull()?.id
                 ?: SeedDefaults.CASH_ACCOUNT_ID,
+        )
+    }
+    var selectedToAccountId by remember(editing, activeAccounts) {
+        mutableStateOf(
+            existingTx?.toAccountId
+                ?: activeAccounts.firstOrNull { it.id != selectedAccountId }?.id,
         )
     }
 
@@ -215,7 +237,6 @@ fun AddEditTransactionScreen(
 
     val selectedGroup = groups.firstOrNull { it.parent.id == selectedParentId } ?: groups.firstOrNull()
     val effectiveParentId = selectedGroup?.parent?.id ?: SeedDefaults.OTHER_EXPENSE_CATEGORY_ID
-    val activeAccounts = accounts.filter { !it.isArchived }
     val smartSuggestions = if (isIncomeTab) incomeSmartSuggestions else expenseSmartSuggestions
     val filteredPayees = payeeSuggestions.filter {
         payeeText.isNotBlank() && it.contains(payeeText, ignoreCase = true) && !it.equals(payeeText, ignoreCase = true)
@@ -230,9 +251,12 @@ fun AddEditTransactionScreen(
 
     val submit: () -> Unit = {
         val parsedAmount = MoneyFormatter.parseToMinorUnits(amountText)
+        val parsedFee = MoneyFormatter.parseToMinorUnits(transferFeeText, allowZero = true) ?: 0L
         if (parsedAmount == null || parsedAmount <= 0L) {
             scope.launch { snackbarHostState.showSnackbar("Enter a valid amount greater than 0") }
-        } else if (isSplit && !isIncomeTab && splitRemainingMinor != 0L) {
+        } else if (isTransferTab && (selectedToAccountId == null || selectedToAccountId == selectedAccountId)) {
+            scope.launch { snackbarHostState.showSnackbar("Select a different destination account") }
+        } else if (isSplit && isExpenseTab && splitRemainingMinor != 0L) {
             scope.launch {
                 snackbarHostState.showSnackbar(
                     "Split rows must sum to ${MoneyFormatter.format(parsedAmount, formatConfig, forceVisible = true)}",
@@ -240,6 +264,7 @@ fun AddEditTransactionScreen(
             }
         } else {
             val type = when {
+                isTransferTab -> TransactionType.TRANSFER
                 isIncomeTab && isRefund -> TransactionType.REFUND
                 isIncomeTab -> TransactionType.INCOME
                 else -> TransactionType.EXPENSE
@@ -271,16 +296,18 @@ fun AddEditTransactionScreen(
                 type,
                 parsedAmount,
                 selectedAccountId,
-                if (type == TransactionType.REFUND) null else effectiveParentId,
-                selectedSubId,
+                if (type == TransactionType.TRANSFER) selectedToAccountId else null,
+                if (type == TransactionType.REFUND || type == TransactionType.TRANSFER) null else effectiveParentId,
+                if (type == TransactionType.TRANSFER) null else selectedSubId,
                 if (type == TransactionType.REFUND) effectiveParentId else null,
-                payeeText.trim().ifBlank { null },
+                if (type == TransactionType.TRANSFER) null else payeeText.trim().ifBlank { null },
                 noteText.trim().ifBlank { null },
                 ts,
                 includeTime,
                 isSplit && type == TransactionType.EXPENSE,
                 splitDrafts,
                 selectedTagIds.toList(),
+                if (type == TransactionType.TRANSFER && existingTx == null) parsedFee else 0L,
             ) { result ->
                 result.fold(
                     onSuccess = { onBack() },
@@ -324,26 +351,39 @@ fun AddEditTransactionScreen(
                 .imePadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Segmented Expense | Income toggle
+            // Segmented Expense | Income | Transfer toggle
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 SegmentedButton(
-                    selected = !isIncomeTab,
+                    selected = isExpenseTab,
                     onClick = {
-                        isIncomeTab = false
+                        selectedTabIndex = 0
                         isRefund = false
                         selectedSubId = null
                     },
-                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                    shape = SegmentedButtonDefaults.itemShape(0, 3),
                 ) { Text("Expense") }
                 SegmentedButton(
                     selected = isIncomeTab,
                     onClick = {
-                        isIncomeTab = true
+                        selectedTabIndex = 1
                         isSplit = false
                         selectedSubId = null
                     },
-                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                    shape = SegmentedButtonDefaults.itemShape(1, 3),
                 ) { Text("Income") }
+                SegmentedButton(
+                    selected = isTransferTab,
+                    onClick = {
+                        selectedTabIndex = 2
+                        isRefund = false
+                        isSplit = false
+                        selectedSubId = null
+                        if (selectedToAccountId == null || selectedToAccountId == selectedAccountId) {
+                            selectedToAccountId = activeAccounts.firstOrNull { it.id != selectedAccountId }?.id
+                        }
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(2, 3),
+                ) { Text("Transfer") }
             }
 
             if (isIncomeTab) {
@@ -374,7 +414,7 @@ fun AddEditTransactionScreen(
             }
 
             // Smart Suggestions Bar
-            if (existingTx == null && smartSuggestions.isNotEmpty()) {
+            if (existingTx == null && !isTransferTab && smartSuggestions.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Smart Suggestions", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(
@@ -412,8 +452,12 @@ fun AddEditTransactionScreen(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            // Account selector
-            Text("Account", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // Account / From Account selector
+            Text(
+                text = if (isTransferTab) "From Account" else "Account",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -421,8 +465,13 @@ fun AddEditTransactionScreen(
                 activeAccounts.forEach { account ->
                     FilterChip(
                         selected = selectedAccountId == account.id,
-                        onClick = { selectedAccountId = account.id },
-                        label = { Text(account.name) },
+                        onClick = {
+                            selectedAccountId = account.id
+                            if (selectedToAccountId == account.id) {
+                                selectedToAccountId = activeAccounts.firstOrNull { it.id != account.id }?.id
+                            }
+                        },
+                        label = { Text(if (account.isPot) "${account.name} (Pot)" else account.name) },
                         leadingIcon = {
                             Icon(
                                 painter = painterResource(CategoryVisuals.iconResFor(account.iconName)),
@@ -434,8 +483,48 @@ fun AddEditTransactionScreen(
                 }
             }
 
+            if (isTransferTab) {
+                Text(
+                    text = "To Account / Pot",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    activeAccounts.filter { it.id != selectedAccountId }.forEach { account ->
+                        FilterChip(
+                            selected = selectedToAccountId == account.id,
+                            onClick = { selectedToAccountId = account.id },
+                            label = { Text(if (account.isPot) "${account.name} (Pot)" else account.name) },
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(CategoryVisuals.iconResFor(account.iconName)),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                        )
+                    }
+                }
+                if (existingTx == null) {
+                    OutlinedTextField(
+                        value = transferFeeText,
+                        onValueChange = { transferFeeText = MoneyFormatter.sanitizeDecimalInput(it) },
+                        label = { Text("Optional Transfer Fee (${formatConfig.currencySymbol})") },
+                        supportingText = { Text("Logged as a separate Bills expense on From Account") },
+                        prefix = { Text("${formatConfig.currencySymbol} ", fontWeight = FontWeight.Bold) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
             // Split Mode switch (for Expenses)
-            if (!isIncomeTab) {
+            if (isExpenseTab) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -464,7 +553,7 @@ fun AddEditTransactionScreen(
                 }
             }
 
-            if (isSplit && !isIncomeTab) {
+            if (isSplit && isExpenseTab) {
                 // Split Transaction Editor
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val remainingFormatted = MoneyFormatter.format(splitRemainingMinor, formatConfig, forceVisible = true)
@@ -544,7 +633,7 @@ fun AddEditTransactionScreen(
                         Text("Add Split Row")
                     }
                 }
-            } else {
+            } else if (!isTransferTab) {
                 // Single Category + Sub-category picker with inline + New
                 Text(
                     text = if (isIncomeTab && isRefund) "Deduct from Expense Category" else "Category",
@@ -615,22 +704,24 @@ fun AddEditTransactionScreen(
                 }
             }
 
-            // Payee with autocomplete chips
-            OutlinedTextField(
-                value = payeeText,
-                onValueChange = { payeeText = it },
-                label = { Text("Payee / Store (optional)") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (filteredPayees.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    filteredPayees.forEach { p ->
-                        AssistChip(onClick = { payeeText = p }, label = { Text(p) })
+            // Payee with autocomplete chips (hidden for Transfer)
+            if (!isTransferTab) {
+                OutlinedTextField(
+                    value = payeeText,
+                    onValueChange = { payeeText = it },
+                    label = { Text("Payee / Store (optional)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (filteredPayees.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        filteredPayees.forEach { p ->
+                            AssistChip(onClick = { payeeText = p }, label = { Text(p) })
+                        }
                     }
                 }
             }

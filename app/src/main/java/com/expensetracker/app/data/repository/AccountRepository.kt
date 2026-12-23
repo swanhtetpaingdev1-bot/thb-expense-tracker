@@ -55,6 +55,7 @@ class AccountRepository(
         currencyCode: String = "THB",
         iconName: String = defaultIconFor(type),
         colorHex: String = "#0F766E",
+        isPot: Boolean = false,
     ): Result<AccountEntity> = runCatching {
         ensureSeeded()
         val trimmed = name.trim()
@@ -70,9 +71,10 @@ class AccountRepository(
             openingBalanceMinor = openingBalanceMinor,
             currencyCode = currencyCode.trim().uppercase().ifBlank { "THB" },
             colorHex = CategoryVisuals.normalizeColorHex(colorHex),
-            iconName = iconName,
+            iconName = if (isPot && iconName == defaultIconFor(type)) "pot" else iconName,
             sortOrder = sort,
             isArchived = false,
+            isPot = isPot,
         )
         val id = accountDao.insert(account)
         account.copy(id = id)

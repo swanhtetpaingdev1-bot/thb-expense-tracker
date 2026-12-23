@@ -39,6 +39,8 @@ object CategoryVisuals {
         CategoryIconOption("bank", "Bank", R.drawable.ic_bank),
         CategoryIconOption("credit_card", "Card", R.drawable.ic_credit_card),
         CategoryIconOption("ewallet", "E-Wallet", R.drawable.ic_ewallet),
+        CategoryIconOption("pot", "Pot", R.drawable.ic_pot),
+        CategoryIconOption("goal", "Goal", R.drawable.ic_goal),
     )
 
     val presetColors: List<String> = listOf(

@@ -18,7 +18,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.time.Clock
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 
 data class SplitDraft(
@@ -54,6 +53,7 @@ class TransactionRepository(
     private val preferencesRepository: UserPreferencesRepository,
     private val runInTransaction: suspend (suspend () -> Unit) -> Unit = { block -> block() },
     private val onWidgetRefresh: suspend () -> Unit = {},
+    private val onPostSaveAlertCheck: suspend () -> Unit = {},
 ) {
     fun observeAllTransactionsWithDetails(): Flow<List<TransactionWithDetails>> =
         transactionDao.observeAllTransactionsWithDetails()
@@ -148,6 +148,9 @@ class TransactionRepository(
         isSplit: Boolean = false,
         splits: List<SplitDraft> = emptyList(),
         tagIds: List<Long> = emptyList(),
+        transferFeeMinor: Long = 0L,
+        fromAccountName: String? = null,
+        toAccountName: String? = null,
     ): Result<Long> {
         val result = runCatching {
             require(amountMinor > 0L) { "Amount must be greater than zero" }
@@ -156,6 +159,13 @@ class TransactionRepository(
                 "Note cannot exceed $MAX_NOTE_LENGTH characters"
             }
             val cleanPayee = payeeName?.trim()?.takeIf { it.isNotEmpty() }
+
+            if (type == TransactionType.TRANSFER) {
+                require(toAccountId != null && toAccountId != accountId) {
+                    "Choose a different destination account for a transfer"
+                }
+                require(transferFeeMinor >= 0L) { "Transfer fee cannot be negative" }
+            }
             if (isSplit) {
                 require(type == TransactionType.EXPENSE) { "Splits are only supported on Expenses" }
                 require(splits.isNotEmpty()) { "Add at least one split row" }
@@ -177,8 +187,8 @@ class TransactionRepository(
                 amountMinor = amountMinor,
                 accountId = accountId,
                 toAccountId = if (type == TransactionType.TRANSFER) toAccountId else null,
-                categoryId = if (isSplit || type == TransactionType.REFUND) null else categoryId,
-                subCategoryId = if (isSplit) null else subCategoryId,
+                categoryId = if (isSplit || type == TransactionType.REFUND || type == TransactionType.TRANSFER) null else categoryId,
+                subCategoryId = if (isSplit || type == TransactionType.TRANSFER) null else subCategoryId,
                 refundForCategoryId = if (type == TransactionType.REFUND) {
                     refundForCategoryId ?: categoryId ?: SeedDefaults.OTHER_EXPENSE_CATEGORY_ID
                 } else {
@@ -189,7 +199,7 @@ class TransactionRepository(
                 timestampMillis = timestampMillis,
                 hasTime = hasTime,
                 currencyCode = currencyCode,
-                isSplit = isSplit,
+                isSplit = isSplit && type == TransactionType.EXPENSE,
             )
 
             var savedId = existingId
@@ -201,7 +211,7 @@ class TransactionRepository(
                 } else {
                     savedId = transactionDao.insertTransaction(txEntity)
                 }
-                if (isSplit && splits.isNotEmpty()) {
+                if (isSplit && type == TransactionType.EXPENSE && splits.isNotEmpty()) {
                     transactionDao.insertSplits(
                         splits.map { draft ->
                             TransactionSplitEntity(
@@ -222,6 +232,23 @@ class TransactionRepository(
                         },
                     )
                 }
+                // Optional companion transfer fee EXPENSE on new transfers, clearly tagged and excluded from streak double-count.
+                if (existingId == 0L && type == TransactionType.TRANSFER && transferFeeMinor > 0L) {
+                    val feeLabel = buildTransferFeeNote(fromAccountName, toAccountName, cleanNote)
+                    transactionDao.insertTransaction(
+                        TransactionEntity(
+                            type = TransactionType.EXPENSE,
+                            amountMinor = transferFeeMinor,
+                            accountId = accountId,
+                            categoryId = SeedDefaults.BILLS_CATEGORY_ID,
+                            payeeName = "Transfer Fee",
+                            note = feeLabel,
+                            timestampMillis = timestampMillis,
+                            hasTime = hasTime,
+                            currencyCode = currencyCode,
+                        ),
+                    )
+                }
             }
 
             val zoneId = ZoneId.systemDefault()
@@ -236,7 +263,12 @@ class TransactionRepository(
             preferencesRepository.setLastUsedAccountId(accountId)
             savedId
         }
-        if (result.isSuccess) onWidgetRefresh()
+        if (result.isSuccess) {
+            onWidgetRefresh()
+            if (type == TransactionType.EXPENSE || type == TransactionType.REFUND || transferFeeMinor > 0L) {
+                onPostSaveAlertCheck()
+            }
+        }
         return result
     }
 
@@ -270,5 +302,18 @@ class TransactionRepository(
 
     companion object {
         const val MAX_NOTE_LENGTH = 500
+        const val TRANSFER_FEE_PREFIX = "Transfer fee:"
+
+        fun buildTransferFeeNote(
+            fromAccountName: String?,
+            toAccountName: String?,
+            extraNote: String?,
+        ): String {
+            val from = fromAccountName?.trim().takeIf { !it.isNullOrBlank() } ?: "Account"
+            val to = toAccountName?.trim().takeIf { !it.isNullOrBlank() } ?: "Account"
+            val base = "$TRANSFER_FEE_PREFIX $from -> $to"
+            val full = if (!extraNote.isNullOrBlank()) "$base · $extraNote" else base
+            return full.take(MAX_NOTE_LENGTH)
+        }
     }
 }

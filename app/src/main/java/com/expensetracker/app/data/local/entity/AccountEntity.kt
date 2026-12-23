@@ -1,5 +1,6 @@
 package com.expensetracker.app.data.local.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import kotlinx.serialization.Serializable
@@ -16,4 +17,5 @@ data class AccountEntity(
     val iconName: String,
     val sortOrder: Int = 0,
     val isArchived: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val isPot: Boolean = false,
 )

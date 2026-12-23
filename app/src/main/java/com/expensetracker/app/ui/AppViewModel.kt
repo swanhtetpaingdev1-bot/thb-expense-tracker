@@ -5,11 +5,19 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.expensetracker.app.data.local.SeedDefaults
 import com.expensetracker.app.data.local.entity.AccountEntity
 import com.expensetracker.app.data.local.entity.AccountType
+import com.expensetracker.app.data.local.entity.BudgetEntity
+import com.expensetracker.app.data.local.entity.BudgetPeriodType
 import com.expensetracker.app.data.local.entity.CategoryEntity
 import com.expensetracker.app.data.local.entity.CategoryType
+import com.expensetracker.app.data.local.entity.LoanEntity
+import com.expensetracker.app.data.local.entity.LoanKind
+import com.expensetracker.app.data.local.entity.MoneyBucket
+import com.expensetracker.app.data.local.entity.RecurringFrequency
+import com.expensetracker.app.data.local.entity.RecurringRuleEntity
+import com.expensetracker.app.data.local.entity.SavingsGoalEntity
+import com.expensetracker.app.data.local.entity.SavingsGoalWithContributions
 import com.expensetracker.app.data.local.entity.TagEntity
 import com.expensetracker.app.data.local.entity.TransactionType
 import com.expensetracker.app.data.local.entity.TransactionWithDetails
@@ -27,16 +35,23 @@ import com.expensetracker.app.data.repository.CsvPreview
 import com.expensetracker.app.data.repository.SmartSuggestion
 import com.expensetracker.app.data.repository.SplitDraft
 import com.expensetracker.app.data.repository.StreakSummary
+import com.expensetracker.app.domain.finance.BudgetCalculator
+import com.expensetracker.app.domain.finance.BudgetStatus
 import com.expensetracker.app.domain.finance.CashFlowSummary
 import com.expensetracker.app.domain.finance.CategoryBreakdownRow
+import com.expensetracker.app.domain.finance.LoanCalculator
+import com.expensetracker.app.domain.finance.LoanSummary
 import com.expensetracker.app.domain.finance.MoneyFormatConfig
+import com.expensetracker.app.domain.finance.MoneyPlanSummary
 import com.expensetracker.app.domain.finance.MonthProjection
 import com.expensetracker.app.domain.finance.MonthProjectionCalculator
 import com.expensetracker.app.domain.finance.PeriodReport
 import com.expensetracker.app.domain.finance.PeriodType
 import com.expensetracker.app.domain.finance.PeriodWindow
 import com.expensetracker.app.domain.finance.PeriodWindowCalculator
+import com.expensetracker.app.domain.finance.RecurringScheduleCalculator
 import com.expensetracker.app.domain.finance.ReportCalculator
+import com.expensetracker.app.domain.finance.SubscriptionSummary
 import com.expensetracker.app.domain.reminder.DailyReminderScheduler
 import com.expensetracker.app.widget.WidgetUpdater
 import kotlinx.coroutines.Dispatchers
@@ -80,6 +95,13 @@ data class AppUiState(
     val homeMonthProjection: MonthProjection? = null,
     val reportWindow: PeriodWindow = PeriodWindowCalculator.compute(PeriodType.MONTH, 0),
     val periodReport: PeriodReport = PeriodReport(CashFlowSummary(), emptyList(), null),
+    // Phase 2A planning state
+    val budgetStatuses: List<BudgetStatus> = emptyList(),
+    val moneyPlanSummary: MoneyPlanSummary? = null,
+    val recurringRules: List<RecurringRuleEntity> = emptyList(),
+    val subscriptionSummary: SubscriptionSummary = SubscriptionSummary(0, 0L, 0L),
+    val savingsGoals: List<SavingsGoalWithContributions> = emptyList(),
+    val loanSummaries: List<LoanSummary> = emptyList(),
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -92,6 +114,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             container.ensureSeeded()
+            val logged = container.recurringRepository.processDueAutoLogRules()
+            if (logged > 0) {
+                container.checkAndNotifyBudgetAlerts()
+            }
         }
     }
 
@@ -108,6 +134,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val payees: List<String>,
         val expSuggestions: List<SmartSuggestion>,
         val incSuggestions: List<SmartSuggestion>,
+    )
+
+    private data class PlanData(
+        val budgets: List<BudgetEntity>,
+        val recurringRules: List<RecurringRuleEntity>,
+        val goals: List<SavingsGoalWithContributions>,
+        val loans: List<com.expensetracker.app.data.local.entity.LoanWithPayments>,
     )
 
     private val coreFlow = combine(
@@ -129,6 +162,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         AuxData(streak, payees, expSug, incSug)
     }
 
+    private val planFlow = combine(
+        container.budgetRepository.observeBudgets(),
+        container.recurringRepository.observeRules(),
+        container.savingsGoalRepository.observeGoals(),
+        container.loanRepository.observeLoans(),
+    ) { budgets, rules, goals, loans ->
+        PlanData(budgets, rules, goals, loans)
+    }
+
     private val periodFlow = combine(activeDate, homeParams, reportParams) { date, hParams, rParams ->
         Triple(date, hParams, rParams)
     }
@@ -136,8 +178,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<AppUiState> = combine(
         coreFlow,
         auxFlow,
+        planFlow,
         periodFlow,
-    ) { core, aux, (today, hParams, rParams) ->
+    ) { core, aux, plan, (today, hParams, rParams) ->
         val zoneId = ZoneId.systemDefault()
         val fixedClock = Clock.fixed(today.atStartOfDay(zoneId).toInstant(), zoneId)
 
@@ -176,6 +219,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             0L
         }
 
+        val currentMonthRange = PeriodWindowCalculator.monthRange(YearMonth.from(today), zoneId)
+        val currentMonthTx = core.transactions.filter {
+            it.transaction.timestampMillis in currentMonthRange.startInclusive until currentMonthRange.endExclusive
+        }
+
         val monthProjection = if (homeWin.isCurrentMonth) {
             val prevMonthRange = PeriodWindowCalculator.monthRange(YearMonth.from(today).minusMonths(1), zoneId)
             val prevMonthTx = core.transactions.filter {
@@ -200,6 +248,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         val report = ReportCalculator.buildReport(reportTx, prevReportTx, categoriesById)
+
+        val budgetStatuses = plan.budgets.map { budget ->
+            BudgetCalculator.evaluateBudget(
+                budget = budget,
+                transactions = core.transactions,
+                categoriesById = categoriesById,
+                today = today,
+                zoneId = zoneId,
+            )
+        }
+        val moneyPlanSummary = BudgetCalculator.computeMoneyPlan(
+            prefs = core.prefs.moneyPlan,
+            monthTransactions = currentMonthTx,
+            budgetStatuses = budgetStatuses,
+            activeRecurringRules = plan.recurringRules.filter { !it.isPaused },
+            activeLoans = plan.loans.filter { !it.loan.isClosed },
+            categoriesById = categoriesById,
+            today = today,
+        )
+        val subscriptionSummary = RecurringScheduleCalculator.summarizeSubscriptions(plan.recurringRules)
+        val loanSummaries = plan.loans.map { LoanCalculator.evaluate(it, today) }
 
         val fmtConfig = MoneyFormatConfig(
             currencySymbol = core.prefs.currencySymbol,
@@ -228,6 +297,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             homeMonthProjection = monthProjection,
             reportWindow = reportWin,
             periodReport = report,
+            budgetStatuses = budgetStatuses,
+            moneyPlanSummary = moneyPlanSummary,
+            recurringRules = plan.recurringRules,
+            subscriptionSummary = subscriptionSummary,
+            savingsGoals = plan.goals,
+            loanSummaries = loanSummaries,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -238,6 +313,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshToday() {
         val now = LocalDate.now()
         if (activeDate.value != now) activeDate.value = now
+        viewModelScope.launch {
+            val logged = container.recurringRepository.processDueAutoLogRules(today = now)
+            if (logged > 0) container.checkAndNotifyBudgetAlerts(today = now)
+        }
     }
 
     fun setHomePeriodMode(type: PeriodType) {
@@ -293,10 +372,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         isSplit: Boolean,
         splits: List<SplitDraft>,
         tagIds: List<Long>,
+        transferFeeMinor: Long = 0L,
         onResult: (Result<Long>) -> Unit,
     ) {
         viewModelScope.launch {
             val prefs = container.preferencesRepository.current()
+            val accountsById = uiState.value.accountsById
             val result = container.transactionRepository.saveTransaction(
                 existingId = existingId,
                 previousTimestampMillis = previousTimestampMillis,
@@ -315,6 +396,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 isSplit = isSplit,
                 splits = splits,
                 tagIds = tagIds,
+                transferFeeMinor = transferFeeMinor,
+                fromAccountName = accountsById[accountId]?.name,
+                toAccountName = toAccountId?.let { accountsById[it]?.name },
             )
             onResult(result)
         }
@@ -363,10 +447,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { onResult(container.categoryRepository.toggleWidgetPin(id)) }
     }
 
-    fun archiveCategory(id: Long, archived: Boolean, onResult: (Result<Unit>) -> Unit) {
-        viewModelScope.launch { onResult(container.categoryRepository.setArchived(id, archived)) }
-    }
-
     fun deleteCategory(id: Long, onResult: (Result<Unit>) -> Unit) {
         viewModelScope.launch { onResult(container.categoryRepository.deleteCategory(id)) }
     }
@@ -377,6 +457,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         openingBalanceMinor: Long,
         iconName: String,
         colorHex: String,
+        isPot: Boolean = false,
         onResult: (Result<AccountEntity>) -> Unit,
     ) {
         viewModelScope.launch {
@@ -389,6 +470,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     currencyCode = prefs.currencyCode,
                     iconName = iconName,
                     colorHex = colorHex,
+                    isPot = isPot,
                 ),
             )
         }
@@ -401,6 +483,222 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun archiveAccount(id: Long, archived: Boolean, onResult: (Result<Unit>) -> Unit) {
         viewModelScope.launch { onResult(container.accountRepository.setArchived(id, archived)) }
     }
+
+    // --- Phase 2A Actions: Budgets, Money Plan, Recurring, Goals, Loans ---
+
+    fun saveBudget(
+        existingId: Long = 0L,
+        name: String,
+        categoryId: Long?,
+        subCategoryId: Long?,
+        periodType: BudgetPeriodType,
+        limitMinor: Long,
+        monthlyOverrides: Map<String, Long>,
+        rolloverEnabled: Boolean,
+        startDayOfMonth: Int,
+        onResult: (Result<BudgetEntity>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val res = container.budgetRepository.saveBudget(
+                existingId = existingId,
+                name = name,
+                categoryId = categoryId,
+                subCategoryId = subCategoryId,
+                periodType = periodType,
+                limitMinor = limitMinor,
+                monthlyOverrides = monthlyOverrides,
+                rolloverEnabled = rolloverEnabled,
+                startDayOfMonth = startDayOfMonth,
+            )
+            if (res.isSuccess) container.checkAndNotifyBudgetAlerts()
+            onResult(res)
+        }
+    }
+
+    fun deleteBudget(id: Long, onResult: (Result<Unit>) -> Unit) {
+        viewModelScope.launch { onResult(container.budgetRepository.deleteBudget(id)) }
+    }
+
+    fun setMoneyPlanSplit(needsPct: Int, wantsPct: Int, savingsPct: Int) {
+        viewModelScope.launch { container.preferencesRepository.setMoneyPlanSplit(needsPct, wantsPct, savingsPct) }
+    }
+
+    fun setCategoryBucket(categoryId: Long, bucket: MoneyBucket) {
+        viewModelScope.launch { container.preferencesRepository.setCategoryBucket(categoryId, bucket) }
+    }
+
+    fun setSafeToSpendEnabled(enabled: Boolean) {
+        viewModelScope.launch { container.preferencesRepository.setSafeToSpendEnabled(enabled) }
+    }
+
+    fun saveRecurringRule(
+        existingId: Long = 0L,
+        type: TransactionType,
+        amountMinor: Long,
+        accountId: Long,
+        toAccountId: Long? = null,
+        categoryId: Long?,
+        subCategoryId: Long?,
+        payeeName: String?,
+        note: String?,
+        frequency: RecurringFrequency,
+        intervalCount: Int,
+        nextDueEpochDay: Long,
+        endEpochDay: Long? = null,
+        isSubscription: Boolean,
+        reminderDaysBefore: Int,
+        isPaused: Boolean,
+        autoLog: Boolean,
+        backfillPastOccurrences: Boolean,
+        onResult: (Result<RecurringRuleEntity>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val prefs = container.preferencesRepository.current()
+            val res = container.recurringRepository.saveRule(
+                existingId = existingId,
+                type = type,
+                amountMinor = amountMinor,
+                accountId = accountId,
+                toAccountId = toAccountId,
+                categoryId = categoryId,
+                subCategoryId = subCategoryId,
+                payeeName = payeeName,
+                note = note,
+                frequency = frequency,
+                intervalCount = intervalCount,
+                nextDueEpochDay = nextDueEpochDay,
+                endEpochDay = endEpochDay,
+                isSubscription = isSubscription,
+                reminderDaysBefore = reminderDaysBefore,
+                isPaused = isPaused,
+                autoLog = autoLog,
+                currencyCode = prefs.currencyCode,
+                backfillPastOccurrences = backfillPastOccurrences,
+            )
+            if (res.isSuccess) container.checkAndNotifyBudgetAlerts()
+            onResult(res)
+        }
+    }
+
+    fun toggleRecurringPaused(ruleId: Long, paused: Boolean) {
+        viewModelScope.launch { container.recurringRepository.setPaused(ruleId, paused) }
+    }
+
+    fun backfillRecurringRule(ruleId: Long, startEpochDay: Long, onResult: (Result<Int>) -> Unit) {
+        viewModelScope.launch {
+            val res = container.recurringRepository.backfillRule(ruleId, startEpochDay)
+            if (res.isSuccess) container.checkAndNotifyBudgetAlerts()
+            onResult(res)
+        }
+    }
+
+    fun deleteRecurringRule(ruleId: Long) {
+        viewModelScope.launch { container.recurringRepository.deleteRule(ruleId) }
+    }
+
+    fun saveSavingsGoal(
+        existingId: Long = 0L,
+        name: String,
+        targetMinor: Long,
+        targetEpochDay: Long?,
+        linkedAccountId: Long?,
+        colorHex: String,
+        iconName: String,
+        onResult: (Result<SavingsGoalEntity>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            onResult(
+                container.savingsGoalRepository.saveGoal(
+                    existingId = existingId,
+                    name = name,
+                    targetMinor = targetMinor,
+                    targetEpochDay = targetEpochDay,
+                    linkedAccountId = linkedAccountId,
+                    colorHex = colorHex,
+                    iconName = iconName,
+                ),
+            )
+        }
+    }
+
+    fun addGoalContribution(goalId: Long, amountMinor: Long, note: String?, onResult: (Result<Unit>) -> Unit) {
+        viewModelScope.launch { onResult(container.savingsGoalRepository.addContribution(goalId, amountMinor, note)) }
+    }
+
+    fun moveSavingsGoal(goalId: Long, moveUp: Boolean) {
+        viewModelScope.launch { container.savingsGoalRepository.moveGoal(goalId, moveUp) }
+    }
+
+    fun deleteSavingsGoal(goalId: Long) {
+        viewModelScope.launch { container.savingsGoalRepository.deleteGoal(goalId) }
+    }
+
+    fun saveLoan(
+        existingId: Long = 0L,
+        kind: LoanKind,
+        counterpartyName: String,
+        principalMinor: Long,
+        interestRateAnnualPct: Double?,
+        monthlyPaymentMinor: Long?,
+        dueDayOfMonth: Int?,
+        dueEpochDay: Long?,
+        startEpochDay: Long,
+        note: String?,
+        reminderEnabled: Boolean,
+        onResult: (Result<LoanEntity>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            onResult(
+                container.loanRepository.saveLoan(
+                    existingId = existingId,
+                    kind = kind,
+                    counterpartyName = counterpartyName,
+                    principalMinor = principalMinor,
+                    interestRateAnnualPct = interestRateAnnualPct,
+                    monthlyPaymentMinor = monthlyPaymentMinor,
+                    dueDayOfMonth = dueDayOfMonth,
+                    dueEpochDay = dueEpochDay,
+                    startEpochDay = startEpochDay,
+                    note = note,
+                    reminderEnabled = reminderEnabled,
+                ),
+            )
+        }
+    }
+
+    fun recordLoanPayment(
+        loanId: Long,
+        amountMinor: Long,
+        principalPortionMinor: Long,
+        interestPortionMinor: Long,
+        accountIdForTransaction: Long?,
+        note: String?,
+        onResult: (Result<Unit>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val prefs = container.preferencesRepository.current()
+            val res = container.loanRepository.recordPayment(
+                loanId = loanId,
+                amountMinor = amountMinor,
+                principalPortionMinor = principalPortionMinor,
+                interestPortionMinor = interestPortionMinor,
+                accountIdForTransaction = accountIdForTransaction,
+                currencyCode = prefs.currencyCode,
+                note = note,
+            )
+            onResult(res)
+        }
+    }
+
+    fun toggleLoanClosed(loanId: Long, closed: Boolean) {
+        viewModelScope.launch { container.loanRepository.setClosed(loanId, closed) }
+    }
+
+    fun deleteLoan(loanId: Long) {
+        viewModelScope.launch { container.loanRepository.deleteLoan(loanId) }
+    }
+
+    // --- Settings & Portability Actions ---
 
     fun setHomeLayoutMode(mode: HomeLayoutMode) {
         viewModelScope.launch { container.preferencesRepository.setHomeLayoutMode(mode) }

@@ -7,10 +7,16 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import com.expensetracker.app.data.local.SeedDefaults
 import com.expensetracker.app.data.local.dao.AccountDao
+import com.expensetracker.app.data.local.dao.BudgetDao
 import com.expensetracker.app.data.local.dao.CategoryDao
 import com.expensetracker.app.data.local.dao.DailyCheckInDao
+import com.expensetracker.app.data.local.dao.FxRateDao
+import com.expensetracker.app.data.local.dao.LoanDao
+import com.expensetracker.app.data.local.dao.RecurringRuleDao
+import com.expensetracker.app.data.local.dao.SavingsGoalDao
 import com.expensetracker.app.data.local.dao.TagDao
 import com.expensetracker.app.data.local.dao.TransactionDao
+import com.expensetracker.app.data.local.dao.TripDao
 import com.expensetracker.app.data.local.entity.AccountEntity
 import com.expensetracker.app.data.local.entity.AccountType
 import com.expensetracker.app.data.local.entity.CategoryEntity
@@ -37,6 +43,12 @@ class BackupRepository(
     private val tagDao: TagDao,
     private val transactionDao: TransactionDao,
     private val dailyCheckInDao: DailyCheckInDao,
+    private val budgetDao: BudgetDao? = null,
+    private val recurringRuleDao: RecurringRuleDao? = null,
+    private val savingsGoalDao: SavingsGoalDao? = null,
+    private val loanDao: LoanDao? = null,
+    private val tripDao: TripDao? = null,
+    private val fxRateDao: FxRateDao? = null,
     private val runInTransaction: suspend (suspend () -> Unit) -> Unit = { block -> block() },
     private val ensureSeeded: suspend () -> Unit = {},
     private val onWidgetRefresh: suspend () -> Unit = {},
@@ -44,12 +56,13 @@ class BackupRepository(
     private val json = Json {
         prettyPrint = true
         ignoreUnknownKeys = true
+        coerceInputValues = true
         encodeDefaults = true
     }
 
     suspend fun exportBackupJson(): String = withContext(Dispatchers.IO) {
         val payload = AppBackupPayload(
-            schemaVersion = 3,
+            schemaVersion = 4,
             exportedAtMillis = System.currentTimeMillis(),
             accounts = accountDao.getAllAccountsSync(),
             categories = categoryDao.getAllCategoriesSync(),
@@ -58,12 +71,20 @@ class BackupRepository(
             splits = transactionDao.getAllSplitsSync(),
             transactionTags = transactionDao.getAllTagCrossRefsSync(),
             dailyCheckIns = dailyCheckInDao.getAllSync(),
+            budgets = budgetDao?.getAllSync().orEmpty(),
+            recurringRules = recurringRuleDao?.getAllSync().orEmpty(),
+            savingsGoals = savingsGoalDao?.getAllGoalsSync().orEmpty(),
+            goalContributions = savingsGoalDao?.getAllContributionsSync().orEmpty(),
+            loans = loanDao?.getAllLoansSync().orEmpty(),
+            loanPayments = loanDao?.getAllPaymentsSync().orEmpty(),
+            trips = tripDao?.getAllSync().orEmpty(),
+            fxRates = fxRateDao?.getAllSync().orEmpty(),
         )
         json.encodeToString(payload)
     }
 
     /**
-     * FK-safe full JSON restore inside a single transaction:
+     * FK-safe full JSON restore inside a single transaction (supports both v3 and v4 backups):
      * Clears child-first and inserts parent-first while preserving original IDs.
      */
     suspend fun restoreBackupJson(rawJson: String): Result<BackupRestoreStats> {
@@ -73,22 +94,38 @@ class BackupRepository(
             val childCategories = payload.categories.filter { it.parentCategoryId != null }
 
             runInTransaction {
-                // Clear child-first.
+                // Clear child-first across all 15 tables.
+                dailyCheckInDao.deleteAll()
                 transactionDao.deleteAllTagCrossRefs()
                 transactionDao.deleteAllSplits()
+                loanDao?.deleteAllPayments()
                 transactionDao.deleteAllTransactions()
+                loanDao?.deleteAllLoans()
+                savingsGoalDao?.deleteAllContributions()
+                savingsGoalDao?.deleteAllGoals()
+                recurringRuleDao?.deleteAll()
+                budgetDao?.deleteAll()
+                fxRateDao?.deleteAll()
+                tripDao?.deleteAll()
                 tagDao.deleteAll()
                 categoryDao.deleteAllChildren()
                 categoryDao.deleteAllParents()
                 accountDao.deleteAll()
-                dailyCheckInDao.deleteAll()
 
                 // Insert parent-first preserving original IDs.
                 accountDao.insertAllReplace(payload.accounts)
                 categoryDao.insertAllReplace(parentCategories)
                 categoryDao.insertAllReplace(childCategories)
                 tagDao.insertAllReplace(payload.tags)
+                tripDao?.insertAllReplace(payload.trips)
+                fxRateDao?.insertAllReplace(payload.fxRates)
+                budgetDao?.insertAllReplace(payload.budgets)
+                recurringRuleDao?.insertAllReplace(payload.recurringRules)
+                savingsGoalDao?.insertAllGoalsReplace(payload.savingsGoals)
+                savingsGoalDao?.insertAllContributionsReplace(payload.goalContributions)
+                loanDao?.insertAllLoansReplace(payload.loans)
                 transactionDao.insertTransactionsReplace(payload.transactions)
+                loanDao?.insertAllPaymentsReplace(payload.loanPayments)
                 transactionDao.insertSplits(payload.splits)
                 transactionDao.insertTagCrossRefs(payload.transactionTags)
                 dailyCheckInDao.insertAllReplace(payload.dailyCheckIns)
@@ -102,6 +139,10 @@ class BackupRepository(
                 accountsRestored = payload.accounts.size,
                 categoriesRestored = payload.categories.size,
                 transactionsRestored = payload.transactions.size,
+                budgetsRestored = payload.budgets.size,
+                recurringRulesRestored = payload.recurringRules.size,
+                savingsGoalsRestored = payload.savingsGoals.size,
+                loansRestored = payload.loans.size,
             )
         }
         if (result.isSuccess) {
@@ -268,7 +309,7 @@ class BackupRepository(
                             type = txType,
                             amountMinor = absMinor,
                             accountId = account.id,
-                            categoryId = if (txType == TransactionType.REFUND) null else category.id,
+                            categoryId = if (txType == TransactionType.REFUND || txType == TransactionType.TRANSFER) null else category.id,
                             refundForCategoryId = if (txType == TransactionType.REFUND) category.id else null,
                             payeeName = payee,
                             note = note,

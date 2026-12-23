@@ -10,13 +10,17 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.expensetracker.app.data.local.SeedDefaults
+import com.expensetracker.app.data.local.entity.MoneyBucket
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 enum class HomeLayoutMode(val label: String) {
     BALANCE("Balance"),
-    SPENDING_ONLY("Spending Only"),
+    SPENDING_ONLY("Spending"),
+    BUDGET("Budget"),
 }
 
 enum class DecimalMode(val label: String) {
@@ -38,6 +42,27 @@ enum class ThemePalette(val label: String) {
     PLUM("Plum"),
 }
 
+data class MoneyPlanPrefs(
+    val needsPct: Int = 50,
+    val wantsPct: Int = 30,
+    val savingsPct: Int = 20,
+    val categoryBucketMap: Map<Long, MoneyBucket> = defaultCategoryBuckets(),
+    val safeToSpendEnabled: Boolean = true,
+) {
+    companion object {
+        fun defaultCategoryBuckets(): Map<Long, MoneyBucket> = mapOf(
+            SeedDefaults.FOOD_CATEGORY_ID to MoneyBucket.NEEDS,
+            SeedDefaults.TRANSPORT_CATEGORY_ID to MoneyBucket.NEEDS,
+            SeedDefaults.BILLS_CATEGORY_ID to MoneyBucket.NEEDS,
+            SeedDefaults.HEALTH_CATEGORY_ID to MoneyBucket.NEEDS,
+            SeedDefaults.EDUCATION_CATEGORY_ID to MoneyBucket.NEEDS,
+            SeedDefaults.SHOPPING_CATEGORY_ID to MoneyBucket.WANTS,
+            SeedDefaults.ENTERTAINMENT_CATEGORY_ID to MoneyBucket.WANTS,
+            SeedDefaults.OTHER_EXPENSE_CATEGORY_ID to MoneyBucket.WANTS,
+        )
+    }
+}
+
 data class UserPreferences(
     val lastUsedAccountId: Long = SeedDefaults.CASH_ACCOUNT_ID,
     val homeLayoutMode: HomeLayoutMode = HomeLayoutMode.BALANCE,
@@ -53,11 +78,14 @@ data class UserPreferences(
     val dailyReminderEnabled: Boolean = false,
     val dailyReminderHour: Int = 21,
     val dailyReminderMinute: Int = 0,
+    val moneyPlan: MoneyPlanPrefs = MoneyPlanPrefs(),
 )
 
 private val Context.userSettingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "user_settings")
 
 class UserPreferencesRepository(private val context: Context) {
+    private val json = Json { ignoreUnknownKeys = true }
+
     private object Keys {
         val LAST_USED_ACCOUNT_ID = longPreferencesKey("last_used_account_id")
         val HOME_LAYOUT_MODE = stringPreferencesKey("home_layout_mode")
@@ -73,9 +101,17 @@ class UserPreferencesRepository(private val context: Context) {
         val DAILY_REMINDER_ENABLED = booleanPreferencesKey("daily_reminder_enabled")
         val DAILY_REMINDER_HOUR = intPreferencesKey("daily_reminder_hour")
         val DAILY_REMINDER_MINUTE = intPreferencesKey("daily_reminder_minute")
+        val PLAN_NEEDS_PCT = intPreferencesKey("plan_needs_pct")
+        val PLAN_WANTS_PCT = intPreferencesKey("plan_wants_pct")
+        val PLAN_SAVINGS_PCT = intPreferencesKey("plan_savings_pct")
+        val PLAN_CATEGORY_BUCKETS_JSON = stringPreferencesKey("plan_category_buckets_json")
+        val PLAN_SAFE_TO_SPEND_ENABLED = booleanPreferencesKey("plan_safe_to_spend_enabled")
+        val LAST_RECURRING_NOTIF_DAY = longPreferencesKey("last_recurring_notif_day")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.userSettingsDataStore.data.map { prefs ->
+        val rawBuckets = prefs[Keys.PLAN_CATEGORY_BUCKETS_JSON]
+        val bucketMap = decodeBucketMap(rawBuckets)
         UserPreferences(
             lastUsedAccountId = prefs[Keys.LAST_USED_ACCOUNT_ID] ?: SeedDefaults.CASH_ACCOUNT_ID,
             homeLayoutMode = enumOrDefault(prefs[Keys.HOME_LAYOUT_MODE], HomeLayoutMode.BALANCE),
@@ -91,6 +127,13 @@ class UserPreferencesRepository(private val context: Context) {
             dailyReminderEnabled = prefs[Keys.DAILY_REMINDER_ENABLED] ?: false,
             dailyReminderHour = prefs[Keys.DAILY_REMINDER_HOUR] ?: 21,
             dailyReminderMinute = prefs[Keys.DAILY_REMINDER_MINUTE] ?: 0,
+            moneyPlan = MoneyPlanPrefs(
+                needsPct = prefs[Keys.PLAN_NEEDS_PCT] ?: 50,
+                wantsPct = prefs[Keys.PLAN_WANTS_PCT] ?: 30,
+                savingsPct = prefs[Keys.PLAN_SAVINGS_PCT] ?: 20,
+                categoryBucketMap = bucketMap,
+                safeToSpendEnabled = prefs[Keys.PLAN_SAFE_TO_SPEND_ENABLED] ?: true,
+            ),
         )
     }
 
@@ -149,6 +192,51 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[Keys.DAILY_REMINDER_HOUR] = hour.coerceIn(0, 23)
             prefs[Keys.DAILY_REMINDER_MINUTE] = minute.coerceIn(0, 59)
         }
+    }
+
+    suspend fun setMoneyPlanSplit(needsPct: Int, wantsPct: Int, savingsPct: Int) {
+        val n = needsPct.coerceIn(0, 100)
+        val w = wantsPct.coerceIn(0, 100)
+        val s = savingsPct.coerceIn(0, 100)
+        context.userSettingsDataStore.edit { prefs ->
+            prefs[Keys.PLAN_NEEDS_PCT] = n
+            prefs[Keys.PLAN_WANTS_PCT] = w
+            prefs[Keys.PLAN_SAVINGS_PCT] = s
+        }
+    }
+
+    suspend fun setCategoryBucket(categoryId: Long, bucket: MoneyBucket) {
+        context.userSettingsDataStore.edit { prefs ->
+            val currentMap = decodeBucketMap(prefs[Keys.PLAN_CATEGORY_BUCKETS_JSON]).toMutableMap()
+            currentMap[categoryId] = bucket
+            val serialized = currentMap.entries.associate { it.key.toString() to it.value.name }
+            prefs[Keys.PLAN_CATEGORY_BUCKETS_JSON] = json.encodeToString(serialized)
+        }
+    }
+
+    suspend fun setSafeToSpendEnabled(enabled: Boolean) {
+        context.userSettingsDataStore.edit { it[Keys.PLAN_SAFE_TO_SPEND_ENABLED] = enabled }
+    }
+
+    suspend fun getLastRecurringNotifEpochDay(): Long? =
+        context.userSettingsDataStore.data.first()[Keys.LAST_RECURRING_NOTIF_DAY]
+
+    suspend fun setLastRecurringNotifEpochDay(epochDay: Long) {
+        context.userSettingsDataStore.edit { it[Keys.LAST_RECURRING_NOTIF_DAY] = epochDay }
+    }
+
+    private fun decodeBucketMap(raw: String?): Map<Long, MoneyBucket> {
+        if (raw.isNullOrBlank()) return MoneyPlanPrefs.defaultCategoryBuckets()
+        return runCatching {
+            val decoded = json.decodeFromString<Map<String, String>>(raw)
+            val result = MoneyPlanPrefs.defaultCategoryBuckets().toMutableMap()
+            decoded.forEach { (k, v) ->
+                val id = k.toLongOrNull() ?: return@forEach
+                val bucket = MoneyBucket.entries.firstOrNull { it.name.equals(v, ignoreCase = true) } ?: return@forEach
+                result[id] = bucket
+            }
+            result.toMap()
+        }.getOrElse { MoneyPlanPrefs.defaultCategoryBuckets() }
     }
 
     private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, fallback: T): T =

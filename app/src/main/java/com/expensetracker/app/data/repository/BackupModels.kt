@@ -1,17 +1,25 @@
 package com.expensetracker.app.data.repository
 
 import com.expensetracker.app.data.local.entity.AccountEntity
+import com.expensetracker.app.data.local.entity.BudgetEntity
 import com.expensetracker.app.data.local.entity.CategoryEntity
 import com.expensetracker.app.data.local.entity.DailyCheckInEntity
+import com.expensetracker.app.data.local.entity.FxRateCacheEntity
+import com.expensetracker.app.data.local.entity.GoalContributionEntity
+import com.expensetracker.app.data.local.entity.LoanEntity
+import com.expensetracker.app.data.local.entity.LoanPaymentEntity
+import com.expensetracker.app.data.local.entity.RecurringRuleEntity
+import com.expensetracker.app.data.local.entity.SavingsGoalEntity
 import com.expensetracker.app.data.local.entity.TagEntity
 import com.expensetracker.app.data.local.entity.TransactionEntity
 import com.expensetracker.app.data.local.entity.TransactionSplitEntity
 import com.expensetracker.app.data.local.entity.TransactionTagCrossRef
+import com.expensetracker.app.data.local.entity.TripEntity
 import kotlinx.serialization.Serializable
 
 @Serializable
 data class AppBackupPayload(
-    val schemaVersion: Int = 3,
+    val schemaVersion: Int = 4,
     val exportedAtMillis: Long = 0L,
     val accounts: List<AccountEntity> = emptyList(),
     val categories: List<CategoryEntity> = emptyList(),
@@ -20,12 +28,25 @@ data class AppBackupPayload(
     val splits: List<TransactionSplitEntity> = emptyList(),
     val transactionTags: List<TransactionTagCrossRef> = emptyList(),
     val dailyCheckIns: List<DailyCheckInEntity> = emptyList(),
+    // Phase 2 v4 tables (default emptyList() for backwards compatibility with Phase 1 v3 backups)
+    val budgets: List<BudgetEntity> = emptyList(),
+    val recurringRules: List<RecurringRuleEntity> = emptyList(),
+    val savingsGoals: List<SavingsGoalEntity> = emptyList(),
+    val goalContributions: List<GoalContributionEntity> = emptyList(),
+    val loans: List<LoanEntity> = emptyList(),
+    val loanPayments: List<LoanPaymentEntity> = emptyList(),
+    val trips: List<TripEntity> = emptyList(),
+    val fxRates: List<FxRateCacheEntity> = emptyList(),
 )
 
 data class BackupRestoreStats(
     val accountsRestored: Int,
     val categoriesRestored: Int,
     val transactionsRestored: Int,
+    val budgetsRestored: Int = 0,
+    val recurringRulesRestored: Int = 0,
+    val savingsGoalsRestored: Int = 0,
+    val loansRestored: Int = 0,
 )
 
 data class CsvPreview(

@@ -4,9 +4,13 @@ import android.content.Context
 import androidx.room.withTransaction
 import com.expensetracker.app.data.local.AppDatabase
 import com.expensetracker.app.data.local.preferences.UserPreferencesRepository
+import com.expensetracker.app.domain.finance.MoneyFormatConfig
+import com.expensetracker.app.domain.finance.MoneyFormatter
+import com.expensetracker.app.domain.reminder.NotificationHelper
 import com.expensetracker.app.widget.WidgetUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.time.LocalDate
 
 class AppContainer private constructor(context: Context) {
     private val appContext = context.applicationContext
@@ -41,6 +45,34 @@ class AppContainer private constructor(context: Context) {
         transactionDao = database.transactionDao(),
     )
 
+    val budgetRepository: BudgetRepository = BudgetRepository(
+        budgetDao = database.budgetDao(),
+        transactionDao = database.transactionDao(),
+        categoryDao = database.categoryDao(),
+        runInTransaction = runInDbTransaction,
+    )
+
+    val recurringRepository: RecurringRepository = RecurringRepository(
+        recurringRuleDao = database.recurringRuleDao(),
+        transactionDao = database.transactionDao(),
+        streakRepository = streakRepository,
+        runInTransaction = runInDbTransaction,
+        onWidgetRefresh = refreshWidgets,
+    )
+
+    val savingsGoalRepository: SavingsGoalRepository = SavingsGoalRepository(
+        savingsGoalDao = database.savingsGoalDao(),
+        runInTransaction = runInDbTransaction,
+    )
+
+    val loanRepository: LoanRepository = LoanRepository(
+        loanDao = database.loanDao(),
+        transactionDao = database.transactionDao(),
+        streakRepository = streakRepository,
+        runInTransaction = runInDbTransaction,
+        onWidgetRefresh = refreshWidgets,
+    )
+
     val transactionRepository: TransactionRepository = TransactionRepository(
         transactionDao = database.transactionDao(),
         tagDao = database.tagDao(),
@@ -48,6 +80,7 @@ class AppContainer private constructor(context: Context) {
         preferencesRepository = preferencesRepository,
         runInTransaction = runInDbTransaction,
         onWidgetRefresh = refreshWidgets,
+        onPostSaveAlertCheck = { checkAndNotifyBudgetAlerts() },
     )
 
     val backupRepository: BackupRepository = BackupRepository(
@@ -56,6 +89,12 @@ class AppContainer private constructor(context: Context) {
         tagDao = database.tagDao(),
         transactionDao = database.transactionDao(),
         dailyCheckInDao = database.dailyCheckInDao(),
+        budgetDao = database.budgetDao(),
+        recurringRuleDao = database.recurringRuleDao(),
+        savingsGoalDao = database.savingsGoalDao(),
+        loanDao = database.loanDao(),
+        tripDao = database.tripDao(),
+        fxRateDao = database.fxRateDao(),
         runInTransaction = runInDbTransaction,
         ensureSeeded = { ensureSeeded() },
         onWidgetRefresh = refreshWidgets,
@@ -64,6 +103,31 @@ class AppContainer private constructor(context: Context) {
     suspend fun ensureSeeded() {
         accountRepository.ensureSeeded()
         categoryRepository.ensureSeeded()
+    }
+
+    suspend fun checkAndNotifyBudgetAlerts(today: LocalDate = LocalDate.now()) {
+        val alerts = budgetRepository.evaluateAndMarkAlerts(today = today)
+        if (alerts.isEmpty()) return
+        val prefs = preferencesRepository.current()
+        val fmt = MoneyFormatConfig(prefs.currencySymbol, prefs.decimalMode, hideBalances = false)
+        alerts.forEach { alert ->
+            val title = if (alert.thresholdPercent >= 100) {
+                "Budget reached: ${alert.budgetName}"
+            } else {
+                "80% budget alert: ${alert.budgetName}"
+            }
+            val spentText = MoneyFormatter.format(alert.spentMinor, fmt, forceVisible = true)
+            val limitText = MoneyFormatter.format(alert.limitMinor, fmt, forceVisible = true)
+            NotificationHelper.showNotification(
+                context = appContext,
+                channelId = NotificationHelper.CHANNEL_BUDGET_ALERTS,
+                channelName = "Budget Alerts",
+                channelDescription = "Notifies at 80% and 100% of a budget period limit",
+                notificationId = 9200 + (alert.budgetId.toInt() % 500) + alert.thresholdPercent,
+                title = title,
+                body = "$spentText of $limitText spent (${alert.periodLabel}).",
+            )
+        }
     }
 
     companion object {
