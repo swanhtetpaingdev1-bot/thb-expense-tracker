@@ -5,27 +5,54 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.expensetracker.app.data.CategoryDefaults
-import com.expensetracker.app.ui.MainViewModel
-import com.expensetracker.app.ui.dashboard.MainScreen
-import com.expensetracker.app.ui.settings.ManageCategoriesScreen
-import com.expensetracker.app.ui.settings.SettingsScreen
+import com.expensetracker.app.ui.AppViewModel
+import com.expensetracker.app.ui.screens.addedit.AddEditTransactionScreen
+import com.expensetracker.app.ui.screens.home.HomeScreen
+import com.expensetracker.app.ui.screens.reports.ReportsScreen
+import com.expensetracker.app.ui.screens.settings.ManageAccountsScreen
+import com.expensetracker.app.ui.screens.settings.ManageCategoriesScreen
+import com.expensetracker.app.ui.screens.settings.SettingsScreen
+import com.expensetracker.app.ui.screens.transactions.TransactionsScreen
 import com.expensetracker.app.ui.theme.ExpenseTrackerTheme
 
-private enum class AppRoute {
-    DASHBOARD,
-    SETTINGS,
+private enum class MainTab(val label: String) {
+    HOME("Home"),
+    TRANSACTIONS("History"),
+    REPORTS("Reports"),
+    SETTINGS("Settings"),
+}
+
+private enum class OverlayRoute {
+    NONE,
+    ADD_EDIT,
     MANAGE_CATEGORIES,
+    MANAGE_ACCOUNTS,
 }
 
 class MainActivity : ComponentActivity() {
@@ -34,34 +61,95 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            ExpenseTrackerTheme {
-                val viewModel: MainViewModel = viewModel()
-                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val viewModel: AppViewModel = viewModel()
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val prefs = uiState.preferences
+
+            ExpenseTrackerTheme(
+                palette = prefs.themePalette,
+                useDynamicColor = prefs.useDynamicColor,
+                textSizeScale = prefs.textSizeScale,
+            ) {
                 val lifecycleOwner = LocalLifecycleOwner.current
-                var route by rememberSaveable { mutableStateOf(AppRoute.DASHBOARD) }
+                var currentTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
+                var overlayRoute by rememberSaveable { mutableStateOf(OverlayRoute.NONE) }
+                var editingTxId by rememberSaveable { mutableStateOf<Long?>(null) }
 
                 DisposableEffect(lifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
                         if (event == Lifecycle.Event.ON_RESUME) {
-                            viewModel.refreshDateBounds()
+                            viewModel.refreshToday()
                         }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                 }
 
-                BackHandler(enabled = route != AppRoute.DASHBOARD) {
-                    route = when (route) {
-                        AppRoute.MANAGE_CATEGORIES -> AppRoute.SETTINGS
-                        AppRoute.SETTINGS -> AppRoute.DASHBOARD
-                        AppRoute.DASHBOARD -> AppRoute.DASHBOARD
+                BackHandler(enabled = overlayRoute != OverlayRoute.NONE || currentTab != MainTab.HOME) {
+                    when {
+                        overlayRoute != OverlayRoute.NONE -> {
+                            overlayRoute = OverlayRoute.NONE
+                            editingTxId = null
+                        }
+                        currentTab != MainTab.HOME -> currentTab = MainTab.HOME
                     }
                 }
 
-                when (route) {
-                    AppRoute.MANAGE_CATEGORIES -> ManageCategoriesScreen(
+                when (overlayRoute) {
+                    OverlayRoute.ADD_EDIT -> {
+                        val editingDetail = editingTxId?.let { id ->
+                            uiState.allTransactions.firstOrNull { it.transaction.id == id }
+                        }
+                        AddEditTransactionScreen(
+                            editing = editingDetail,
+                            accounts = uiState.accountsWithBalances.map { it.account },
+                            defaultAccountId = prefs.lastUsedAccountId,
+                            categories = uiState.categories,
+                            tags = uiState.tags,
+                            payeeSuggestions = uiState.payeeSuggestions,
+                            expenseSmartSuggestions = uiState.expenseSmartSuggestions,
+                            incomeSmartSuggestions = uiState.incomeSmartSuggestions,
+                            formatConfig = uiState.formatConfig,
+                            onBack = {
+                                overlayRoute = OverlayRoute.NONE
+                                editingTxId = null
+                            },
+                            onCreateCategory = viewModel::createCategory,
+                            onCreateTag = viewModel::createTag,
+                            onSave = { existingId, prevTs, type, amountMinor, accountId, categoryId, subCategoryId, refundForCatId, payee, note, ts, hasTime, isSplit, splits, tagIds, onResult ->
+                                viewModel.saveTransaction(
+                                    existingId = existingId,
+                                    previousTimestampMillis = prevTs,
+                                    type = type,
+                                    amountMinor = amountMinor,
+                                    accountId = accountId,
+                                    toAccountId = null,
+                                    categoryId = categoryId,
+                                    subCategoryId = subCategoryId,
+                                    refundForCategoryId = refundForCatId,
+                                    payeeName = payee,
+                                    note = note,
+                                    timestampMillis = ts,
+                                    hasTime = hasTime,
+                                    isSplit = isSplit,
+                                    splits = splits,
+                                    tagIds = tagIds,
+                                    onResult = onResult,
+                                )
+                            },
+                            onDelete = editingDetail?.let { detail ->
+                                {
+                                    viewModel.deleteTransaction(detail)
+                                    overlayRoute = OverlayRoute.NONE
+                                    editingTxId = null
+                                }
+                            },
+                        )
+                    }
+
+                    OverlayRoute.MANAGE_CATEGORIES -> ManageCategoriesScreen(
                         categories = uiState.categories,
-                        onBack = { route = AppRoute.SETTINGS },
+                        onBack = { overlayRoute = OverlayRoute.NONE },
                         onCreateCategory = viewModel::createCategory,
                         onUpdateCategory = viewModel::updateCategory,
                         onMoveCategory = viewModel::moveCategory,
@@ -69,31 +157,145 @@ class MainActivity : ComponentActivity() {
                         onDeleteCategory = viewModel::deleteCategory,
                     )
 
-                    AppRoute.SETTINGS -> SettingsScreen(
-                        expenseCount = uiState.totalSavedExpenseCount,
-                        categoryCount = uiState.categories.size,
-                        widgetCategoryNames = uiState.categories
-                            .filter { it.isPinnedToWidget }
-                            .take(CategoryDefaults.MAX_WIDGET_CATEGORIES)
-                            .map { it.name },
-                        onOpenManageCategories = { route = AppRoute.MANAGE_CATEGORIES },
-                        onBack = { route = AppRoute.DASHBOARD },
-                        onExportToUri = viewModel::exportCsvToUri,
-                        onBuildShareIntent = viewModel::buildShareCsvIntent,
+                    OverlayRoute.MANAGE_ACCOUNTS -> ManageAccountsScreen(
+                        accountsWithBalances = uiState.accountsWithBalances,
+                        formatConfig = uiState.formatConfig,
+                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onCreateAccount = viewModel::createAccount,
+                        onUpdateAccount = viewModel::updateAccount,
+                        onArchiveAccount = viewModel::archiveAccount,
                     )
 
-                    AppRoute.DASHBOARD -> MainScreen(
-                        uiState = uiState,
-                        onSelectPeriodMode = viewModel::setPeriodMode,
-                        onPreviousPeriod = viewModel::previousPeriod,
-                        onNextPeriod = viewModel::nextPeriod,
-                        onOpenSettings = { route = AppRoute.SETTINGS },
-                        onCreateCategory = viewModel::createCategory,
-                        onAddExpense = viewModel::addExpense,
-                        onUpdateExpense = viewModel::updateExpense,
-                        onDeleteExpense = viewModel::deleteExpense,
-                        onRestoreExpense = viewModel::restoreExpense,
-                    )
+                    OverlayRoute.NONE -> Scaffold(
+                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                        bottomBar = {
+                            NavigationBar {
+                                NavigationBarItem(
+                                    selected = currentTab == MainTab.HOME,
+                                    onClick = { currentTab = MainTab.HOME },
+                                    icon = {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_cat_home),
+                                            contentDescription = "Home",
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    },
+                                    label = { Text(MainTab.HOME.label) },
+                                )
+                                NavigationBarItem(
+                                    selected = currentTab == MainTab.TRANSACTIONS,
+                                    onClick = { currentTab = MainTab.TRANSACTIONS },
+                                    icon = {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_list),
+                                            contentDescription = "History",
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    },
+                                    label = { Text(MainTab.TRANSACTIONS.label) },
+                                )
+                                NavigationBarItem(
+                                    selected = currentTab == MainTab.REPORTS,
+                                    onClick = { currentTab = MainTab.REPORTS },
+                                    icon = {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_chart),
+                                            contentDescription = "Reports",
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    },
+                                    label = { Text(MainTab.REPORTS.label) },
+                                )
+                                NavigationBarItem(
+                                    selected = currentTab == MainTab.SETTINGS,
+                                    onClick = { currentTab = MainTab.SETTINGS },
+                                    icon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Settings,
+                                            contentDescription = "Settings",
+                                        )
+                                    },
+                                    label = { Text(MainTab.SETTINGS.label) },
+                                )
+                            }
+                        },
+                    ) { outerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = outerPadding.calculateBottomPadding())
+                                .consumeWindowInsets(outerPadding),
+                        ) {
+                            when (currentTab) {
+                                MainTab.HOME -> HomeScreen(
+                                    uiState = uiState,
+                                    onSelectPeriodMode = viewModel::setHomePeriodMode,
+                                    onPreviousPeriod = { viewModel.shiftHomePeriod(-1) },
+                                    onNextPeriod = { viewModel.shiftHomePeriod(1) },
+                                    onCustomRangeSelected = viewModel::setHomeCustomRange,
+                                    onToggleHideBalances = viewModel::toggleHideBalances,
+                                    onMarkNothingSpentToday = viewModel::markNothingSpentToday,
+                                    onOpenSettings = { currentTab = MainTab.SETTINGS },
+                                    onAddTransaction = {
+                                        editingTxId = null
+                                        overlayRoute = OverlayRoute.ADD_EDIT
+                                    },
+                                    onEditTransaction = { detail ->
+                                        editingTxId = detail.transaction.id
+                                        overlayRoute = OverlayRoute.ADD_EDIT
+                                    },
+                                    onDeleteTransaction = viewModel::deleteTransaction,
+                                    onRestoreTransaction = viewModel::restoreTransaction,
+                                )
+
+                                MainTab.TRANSACTIONS -> TransactionsScreen(
+                                    uiState = uiState,
+                                    onAddTransaction = {
+                                        editingTxId = null
+                                        overlayRoute = OverlayRoute.ADD_EDIT
+                                    },
+                                    onEditTransaction = { detail ->
+                                        editingTxId = detail.transaction.id
+                                        overlayRoute = OverlayRoute.ADD_EDIT
+                                    },
+                                    onDeleteTransaction = viewModel::deleteTransaction,
+                                    onRestoreTransaction = viewModel::restoreTransaction,
+                                    onExportFilteredCsv = { uri, filtered, onResult ->
+                                        viewModel.exportCsvToUri(uri, filtered, onResult)
+                                    },
+                                )
+
+                                MainTab.REPORTS -> ReportsScreen(
+                                    uiState = uiState,
+                                    onSelectPeriodMode = viewModel::setReportPeriodMode,
+                                    onPreviousPeriod = { viewModel.shiftReportPeriod(-1) },
+                                    onNextPeriod = { viewModel.shiftReportPeriod(1) },
+                                    onCustomRangeSelected = viewModel::setReportCustomRange,
+                                )
+
+                                MainTab.SETTINGS -> SettingsScreen(
+                                    uiState = uiState,
+                                    onOpenManageCategories = { overlayRoute = OverlayRoute.MANAGE_CATEGORIES },
+                                    onOpenManageAccounts = { overlayRoute = OverlayRoute.MANAGE_ACCOUNTS },
+                                    onSetHomeLayoutMode = viewModel::setHomeLayoutMode,
+                                    onSetCarryOverBalance = viewModel::setCarryOverBalance,
+                                    onSetCurrency = viewModel::setCurrency,
+                                    onSetDecimalMode = viewModel::setDecimalMode,
+                                    onSetTextSizeScale = viewModel::setTextSizeScale,
+                                    onSetThemePalette = viewModel::setThemePalette,
+                                    onSetUseDynamicColor = viewModel::setUseDynamicColor,
+                                    onSetShowTransactionTime = viewModel::setShowTransactionTime,
+                                    onUpdateDailyReminder = viewModel::updateDailyReminder,
+                                    onExportBackupJson = viewModel::exportBackupJsonToUri,
+                                    onRestoreBackupJson = viewModel::restoreBackupJsonFromUri,
+                                    onExportCsv = { uri, onResult -> viewModel.exportCsvToUri(uri, null, onResult) },
+                                    onShareCsv = { onResult -> viewModel.shareCsv(null, onResult) },
+                                    onLoadCsvPreview = viewModel::loadCsvPreviewFromUri,
+                                    onImportMappedCsv = viewModel::importMappedCsv,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

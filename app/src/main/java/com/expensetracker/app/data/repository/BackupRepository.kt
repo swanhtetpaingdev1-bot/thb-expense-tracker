@@ -1,0 +1,436 @@
+package com.expensetracker.app.data.repository
+
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.core.content.FileProvider
+import com.expensetracker.app.data.local.SeedDefaults
+import com.expensetracker.app.data.local.dao.AccountDao
+import com.expensetracker.app.data.local.dao.CategoryDao
+import com.expensetracker.app.data.local.dao.DailyCheckInDao
+import com.expensetracker.app.data.local.dao.TagDao
+import com.expensetracker.app.data.local.dao.TransactionDao
+import com.expensetracker.app.data.local.entity.AccountEntity
+import com.expensetracker.app.data.local.entity.AccountType
+import com.expensetracker.app.data.local.entity.CategoryEntity
+import com.expensetracker.app.data.local.entity.CategoryType
+import com.expensetracker.app.data.local.entity.TransactionEntity
+import com.expensetracker.app.data.local.entity.TransactionType
+import com.expensetracker.app.data.local.entity.TransactionWithDetails
+import com.expensetracker.app.domain.finance.MoneyFormatter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+class BackupRepository(
+    private val accountDao: AccountDao,
+    private val categoryDao: CategoryDao,
+    private val tagDao: TagDao,
+    private val transactionDao: TransactionDao,
+    private val dailyCheckInDao: DailyCheckInDao,
+    private val runInTransaction: suspend (suspend () -> Unit) -> Unit = { block -> block() },
+    private val ensureSeeded: suspend () -> Unit = {},
+    private val onWidgetRefresh: suspend () -> Unit = {},
+) {
+    private val json = Json {
+        prettyPrint = true
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    suspend fun exportBackupJson(): String = withContext(Dispatchers.IO) {
+        val payload = AppBackupPayload(
+            schemaVersion = 3,
+            exportedAtMillis = System.currentTimeMillis(),
+            accounts = accountDao.getAllAccountsSync(),
+            categories = categoryDao.getAllCategoriesSync(),
+            tags = tagDao.getAllTagsSync(),
+            transactions = transactionDao.getAllTransactionsSync(),
+            splits = transactionDao.getAllSplitsSync(),
+            transactionTags = transactionDao.getAllTagCrossRefsSync(),
+            dailyCheckIns = dailyCheckInDao.getAllSync(),
+        )
+        json.encodeToString(payload)
+    }
+
+    /**
+     * FK-safe full JSON restore inside a single transaction:
+     * Clears child-first and inserts parent-first while preserving original IDs.
+     */
+    suspend fun restoreBackupJson(rawJson: String): Result<BackupRestoreStats> {
+        val result = runCatching {
+            val payload = json.decodeFromString<AppBackupPayload>(rawJson)
+            val parentCategories = payload.categories.filter { it.parentCategoryId == null }
+            val childCategories = payload.categories.filter { it.parentCategoryId != null }
+
+            runInTransaction {
+                // Clear child-first.
+                transactionDao.deleteAllTagCrossRefs()
+                transactionDao.deleteAllSplits()
+                transactionDao.deleteAllTransactions()
+                tagDao.deleteAll()
+                categoryDao.deleteAllChildren()
+                categoryDao.deleteAllParents()
+                accountDao.deleteAll()
+                dailyCheckInDao.deleteAll()
+
+                // Insert parent-first preserving original IDs.
+                accountDao.insertAllReplace(payload.accounts)
+                categoryDao.insertAllReplace(parentCategories)
+                categoryDao.insertAllReplace(childCategories)
+                tagDao.insertAllReplace(payload.tags)
+                transactionDao.insertTransactionsReplace(payload.transactions)
+                transactionDao.insertSplits(payload.splits)
+                transactionDao.insertTagCrossRefs(payload.transactionTags)
+                dailyCheckInDao.insertAllReplace(payload.dailyCheckIns)
+            }
+
+            if (payload.accounts.isEmpty() || payload.categories.isEmpty()) {
+                ensureSeeded()
+            }
+
+            BackupRestoreStats(
+                accountsRestored = payload.accounts.size,
+                categoriesRestored = payload.categories.size,
+                transactionsRestored = payload.transactions.size,
+            )
+        }
+        if (result.isSuccess) {
+            onWidgetRefresh()
+        }
+        return result
+    }
+
+    suspend fun writeJsonToUri(context: Context, uri: Uri): Result<Unit> = runCatching {
+        withContext(Dispatchers.IO) {
+            val content = exportBackupJson()
+            val stream = context.contentResolver.openOutputStream(uri)
+                ?: error("Unable to open output stream")
+            stream.bufferedWriter(Charsets.UTF_8).use { it.write(content) }
+        }
+    }
+
+    suspend fun readAndRestoreJsonFromUri(context: Context, uri: Uri): Result<BackupRestoreStats> {
+        val raw = runCatching {
+            withContext(Dispatchers.IO) {
+                val stream = context.contentResolver.openInputStream(uri)
+                    ?: error("Unable to read selected backup file")
+                stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            }
+        }
+        return raw.fold(
+            onSuccess = { restoreBackupJson(it) },
+            onFailure = { Result.failure(it) },
+        )
+    }
+
+    suspend fun exportCsvToUri(
+        context: Context,
+        uri: Uri,
+        transactions: List<TransactionWithDetails>? = null,
+    ): Result<Int> = runCatching {
+        withContext(Dispatchers.IO) {
+            val rows = transactions ?: transactionDao.getAllTransactionsWithDetailsSync()
+            val accountsById = accountDao.getAllAccountsSync().associateBy { it.id }
+            val categoriesById = categoryDao.getAllCategoriesSync().associateBy { it.id }
+            val csv = UTF8_BOM + buildCsv(rows, accountsById, categoriesById)
+            val stream = context.contentResolver.openOutputStream(uri)
+                ?: error("Unable to open output stream")
+            stream.bufferedWriter(Charsets.UTF_8).use { it.write(csv) }
+            rows.size
+        }
+    }
+
+    suspend fun createShareCsvIntent(
+        context: Context,
+        transactions: List<TransactionWithDetails>? = null,
+    ): Result<Intent> = runCatching {
+        withContext(Dispatchers.IO) {
+            val rows = transactions ?: transactionDao.getAllTransactionsWithDetailsSync()
+            val accountsById = accountDao.getAllAccountsSync().associateBy { it.id }
+            val categoriesById = categoryDao.getAllCategoriesSync().associateBy { it.id }
+            val csv = UTF8_BOM + buildCsv(rows, accountsById, categoriesById)
+            val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val file = File(dir, defaultCsvFileName())
+            file.writeText(csv, Charsets.UTF_8)
+
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/csv"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "THB Finance CSV Export")
+                clipData = ClipData.newRawUri("THB Finance CSV", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            Intent.createChooser(send, "Share CSV").apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+    }
+
+    suspend fun importMappedCsv(
+        preview: CsvPreview,
+        mapping: CsvColumnMapping,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): Result<Int> {
+        val result = runCatching {
+            ensureSeeded()
+            var imported = 0
+            runInTransaction {
+                val accounts = accountDao.getAllAccountsSync().toMutableList()
+                val categories = categoryDao.getAllCategoriesSync().toMutableList()
+                val defaultAccount = accounts.firstOrNull { !it.isArchived }
+                    ?: error("No account available for CSV import")
+
+                for (row in preview.rows) {
+                    val rawAmount = row.getOrNull(mapping.amountIndex).orEmpty()
+                    val parsedMinor = MoneyFormatter.parseToMinorUnits(rawAmount, allowNegative = true)
+                        ?: continue
+                    val rawType = mapping.typeIndex?.let { row.getOrNull(it) }?.trim().orEmpty()
+                    val txType = when {
+                        rawType.equals("INCOME", ignoreCase = true) -> TransactionType.INCOME
+                        rawType.equals("REFUND", ignoreCase = true) -> TransactionType.REFUND
+                        rawType.equals("TRANSFER", ignoreCase = true) -> TransactionType.TRANSFER
+                        rawType.equals("EXPENSE", ignoreCase = true) -> TransactionType.EXPENSE
+                        parsedMinor < 0L -> TransactionType.EXPENSE
+                        else -> TransactionType.EXPENSE
+                    }
+                    val absMinor = kotlin.math.abs(parsedMinor)
+                    if (absMinor == 0L) continue
+
+                    val rawDate = row.getOrNull(mapping.dateIndex).orEmpty()
+                    val timestampMillis = parseFlexibleDate(rawDate, zoneId)
+                        ?: System.currentTimeMillis()
+
+                    val accountName = mapping.accountIndex?.let { row.getOrNull(it) }?.trim().orEmpty()
+                    val account = if (accountName.isNotEmpty()) {
+                        accounts.firstOrNull { it.name.equals(accountName, ignoreCase = true) }
+                            ?: run {
+                                val newAcc = AccountEntity(
+                                    name = accountName,
+                                    type = AccountType.BANK,
+                                    openingBalanceMinor = 0L,
+                                    currencyCode = "THB",
+                                    colorHex = "#0284C7",
+                                    iconName = "bank",
+                                    sortOrder = accounts.size,
+                                )
+                                val id = accountDao.insert(newAcc)
+                                newAcc.copy(id = id).also { accounts.add(it) }
+                            }
+                    } else {
+                        defaultAccount
+                    }
+
+                    val catName = mapping.categoryIndex?.let { row.getOrNull(it) }?.trim().orEmpty()
+                    val desiredCatType = if (txType == TransactionType.INCOME) CategoryType.INCOME else CategoryType.EXPENSE
+                    val category = if (catName.isNotEmpty()) {
+                        categories.firstOrNull {
+                            it.parentCategoryId == null &&
+                                it.type == desiredCatType &&
+                                it.name.equals(catName, ignoreCase = true)
+                        } ?: run {
+                            val newCat = CategoryEntity(
+                                name = catName,
+                                type = desiredCatType,
+                                parentCategoryId = null,
+                                iconName = if (desiredCatType == CategoryType.INCOME) "salary" else "other",
+                                colorHex = "#0F766E",
+                                sortOrder = categories.count { it.type == desiredCatType && it.parentCategoryId == null },
+                            )
+                            val id = categoryDao.insert(newCat)
+                            newCat.copy(id = id).also { categories.add(it) }
+                        }
+                    } else {
+                        val fallbackId = if (desiredCatType == CategoryType.INCOME) {
+                            SeedDefaults.OTHER_INCOME_CATEGORY_ID
+                        } else {
+                            SeedDefaults.OTHER_EXPENSE_CATEGORY_ID
+                        }
+                        categories.firstOrNull { it.id == fallbackId } ?: categories.first { it.type == desiredCatType }
+                    }
+
+                    val payee = mapping.payeeIndex?.let { row.getOrNull(it) }?.trim()?.takeIf { it.isNotEmpty() }
+                    val note = mapping.noteIndex?.let { row.getOrNull(it) }?.trim()?.take(TransactionRepository.MAX_NOTE_LENGTH)
+                        ?.takeIf { it.isNotEmpty() }
+
+                    transactionDao.insertTransaction(
+                        TransactionEntity(
+                            type = txType,
+                            amountMinor = absMinor,
+                            accountId = account.id,
+                            categoryId = if (txType == TransactionType.REFUND) null else category.id,
+                            refundForCategoryId = if (txType == TransactionType.REFUND) category.id else null,
+                            payeeName = payee,
+                            note = note,
+                            timestampMillis = timestampMillis,
+                            hasTime = rawDate.contains(":"),
+                            currencyCode = account.currencyCode,
+                        ),
+                    )
+                    imported += 1
+                }
+            }
+            imported
+        }
+        if (result.isSuccess) onWidgetRefresh()
+        return result
+    }
+
+    companion object {
+        private const val UTF8_BOM = "\uFEFF"
+        private const val CSV_HEADER =
+            "id,date,time,type,amount,currency,account,category,subcategory,refund_for_category,payee,tags,note"
+        private val dateFormatter = DateTimeFormatter.ISO_LOCAL_DATE
+        private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
+
+        fun defaultJsonFileName(date: LocalDate = LocalDate.now()): String =
+            "thb_finance_backup_${date.format(dateFormatter)}.json"
+
+        fun defaultCsvFileName(date: LocalDate = LocalDate.now()): String =
+            "thb_transactions_${date.format(dateFormatter)}.csv"
+
+        fun buildCsv(
+            transactions: List<TransactionWithDetails>,
+            accountsById: Map<Long, AccountEntity>,
+            categoriesById: Map<Long, CategoryEntity>,
+            zoneId: ZoneId = ZoneId.systemDefault(),
+        ): String {
+            val sb = StringBuilder()
+            sb.append(CSV_HEADER).append('\n')
+            for (detail in transactions) {
+                val tx = detail.transaction
+                val zoned = Instant.ofEpochMilli(tx.timestampMillis).atZone(zoneId)
+                val date = zoned.toLocalDate().format(dateFormatter)
+                val time = if (tx.hasTime) zoned.toLocalTime().format(timeFormatter) else ""
+                val amount = MoneyFormatter.minorToPlainDecimal(tx.amountMinor)
+                val accountName = accountsById[tx.accountId]?.name.orEmpty()
+                val categoryName = tx.categoryId?.let { categoriesById[it]?.name }.orEmpty()
+                val subCategoryName = tx.subCategoryId?.let { categoriesById[it]?.name }.orEmpty()
+                val refundCatName = tx.refundForCategoryId?.let { categoriesById[it]?.name }.orEmpty()
+                val tagsText = detail.tags.joinToString(";") { it.name }
+
+                sb.append(tx.id).append(',')
+                    .append(escapeCsv(date)).append(',')
+                    .append(escapeCsv(time)).append(',')
+                    .append(escapeCsv(tx.type.name)).append(',')
+                    .append(amount).append(',')
+                    .append(escapeCsv(tx.currencyCode)).append(',')
+                    .append(escapeCsv(accountName)).append(',')
+                    .append(escapeCsv(categoryName)).append(',')
+                    .append(escapeCsv(subCategoryName)).append(',')
+                    .append(escapeCsv(refundCatName)).append(',')
+                    .append(escapeCsv(tx.payeeName.orEmpty())).append(',')
+                    .append(escapeCsv(tagsText)).append(',')
+                    .append(escapeCsv(tx.note.orEmpty()))
+                    .append('\n')
+            }
+            return sb.toString()
+        }
+
+        fun escapeCsv(value: String): String {
+            val needsQuotes = value.any { it == ',' || it == '"' || it == '\n' || it == '\r' }
+            return if (needsQuotes) {
+                "\"${value.replace("\"", "\"\"")}\""
+            } else {
+                value
+            }
+        }
+
+        fun parseCsvPreview(rawCsv: String): CsvPreview {
+            val stripped = rawCsv.removePrefix(UTF8_BOM)
+            val records = parseRfc4180(stripped)
+            if (records.isEmpty()) return CsvPreview(emptyList(), emptyList())
+            return CsvPreview(
+                headers = records.first(),
+                rows = records.drop(1).filter { row -> row.any { it.isNotBlank() } },
+            )
+        }
+
+        private fun parseRfc4180(input: String): List<List<String>> {
+            val rows = mutableListOf<List<String>>()
+            val row = mutableListOf<String>()
+            val field = StringBuilder()
+            var inQuotes = false
+            var i = 0
+            while (i < input.length) {
+                val c = input[i]
+                when {
+                    inQuotes -> {
+                        if (c == '"') {
+                            if (i + 1 < input.length && input[i + 1] == '"') {
+                                field.append('"')
+                                i++
+                            } else {
+                                inQuotes = false
+                            }
+                        } else {
+                            field.append(c)
+                        }
+                    }
+                    c == '"' -> inQuotes = true
+                    c == ',' -> {
+                        row.add(field.toString())
+                        field.setLength(0)
+                    }
+                    c == '\r' -> {
+                        if (i + 1 < input.length && input[i + 1] == '\n') i++
+                        row.add(field.toString())
+                        field.setLength(0)
+                        rows.add(row.toList())
+                        row.clear()
+                    }
+                    c == '\n' -> {
+                        row.add(field.toString())
+                        field.setLength(0)
+                        rows.add(row.toList())
+                        row.clear()
+                    }
+                    else -> field.append(c)
+                }
+                i++
+            }
+            if (field.isNotEmpty() || row.isNotEmpty()) {
+                row.add(field.toString())
+                rows.add(row.toList())
+            }
+            return rows
+        }
+
+        private fun parseFlexibleDate(raw: String, zoneId: ZoneId): Long? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            val dateTimeFormats = listOf(
+                DateTimeFormatter.ISO_LOCAL_DATE_TIME,
+                DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.US),
+                DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US),
+            )
+            for (fmt in dateTimeFormats) {
+                runCatching {
+                    return LocalDateTime.parse(trimmed, fmt).atZone(zoneId).toInstant().toEpochMilli()
+                }
+            }
+            val dateFormats = listOf(
+                DateTimeFormatter.ISO_LOCAL_DATE,
+                DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.US),
+                DateTimeFormatter.ofPattern("MM/dd/yyyy", Locale.US),
+                DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US),
+            )
+            for (fmt in dateFormats) {
+                runCatching {
+                    return LocalDate.parse(trimmed, fmt).atStartOfDay(zoneId).toInstant().toEpochMilli()
+                }
+            }
+            return null
+        }
+    }
+}

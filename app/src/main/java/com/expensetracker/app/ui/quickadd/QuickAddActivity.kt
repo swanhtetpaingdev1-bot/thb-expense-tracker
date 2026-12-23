@@ -8,10 +8,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -32,6 +35,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -43,6 +50,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -55,19 +63,23 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
-import com.expensetracker.app.data.CategoryDefaults
-import com.expensetracker.app.data.CategoryEntity
-import com.expensetracker.app.data.CategoryRepository
-import com.expensetracker.app.data.ExpenseRepository
-import com.expensetracker.app.ui.categories.CategoryFormDialog
+import com.expensetracker.app.data.local.SeedDefaults
+import com.expensetracker.app.data.local.entity.AccountEntity
+import com.expensetracker.app.data.local.entity.CategoryEntity
+import com.expensetracker.app.data.local.entity.CategoryType
+import com.expensetracker.app.data.local.entity.TransactionType
+import com.expensetracker.app.data.local.preferences.UserPreferences
+import com.expensetracker.app.data.repository.AppContainer
+import com.expensetracker.app.data.repository.CategoryRepository
+import com.expensetracker.app.domain.finance.MoneyFormatter
+import com.expensetracker.app.ui.components.InlineCategoryDialog
 import com.expensetracker.app.ui.theme.CategoryVisuals
 import com.expensetracker.app.ui.theme.ExpenseTrackerTheme
-import com.expensetracker.app.util.CurrencyFormatter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class QuickAddActivity : ComponentActivity() {
-    private var initialCategoryId by mutableLongStateOf(CategoryDefaults.OTHER_ID)
+    private var initialCategoryId by mutableLongStateOf(SeedDefaults.OTHER_EXPENSE_CATEGORY_ID)
     private var launchNonce by mutableIntStateOf(0)
     private var isSaving by mutableStateOf(false)
 
@@ -76,38 +88,53 @@ class QuickAddActivity : ComponentActivity() {
         enableEdgeToEdge()
         initialCategoryId = extractCategoryId(intent)
 
-        val expenseRepository = ExpenseRepository.getInstance(applicationContext)
-        val categoryRepository = CategoryRepository.getInstance(applicationContext)
-
-        lifecycleScope.launch {
-            categoryRepository.ensureSeeded()
-        }
+        val container = AppContainer.getInstance(applicationContext)
+        lifecycleScope.launch { container.ensureSeeded() }
 
         setContent {
-            val categories by categoryRepository.observeCategories()
-                .collectAsStateWithLifecycle(initialValue = CategoryDefaults.defaultCategories())
+            val prefs by container.preferencesRepository.preferencesFlow
+                .collectAsStateWithLifecycle(initialValue = UserPreferences())
+            val categories by container.categoryRepository.observeCategories()
+                .collectAsStateWithLifecycle(initialValue = SeedDefaults.defaultParentCategories() + SeedDefaults.defaultSubCategories())
+            val accounts by container.accountRepository.observeActiveAccounts()
+                .collectAsStateWithLifecycle(initialValue = SeedDefaults.defaultAccounts())
 
-            ExpenseTrackerTheme {
+            ExpenseTrackerTheme(
+                palette = prefs.themePalette,
+                useDynamicColor = prefs.useDynamicColor,
+                textSizeScale = prefs.textSizeScale,
+            ) {
                 QuickAddBottomSheet(
                     categories = categories,
+                    accounts = accounts,
+                    currencySymbol = prefs.currencySymbol,
+                    defaultAccountId = prefs.lastUsedAccountId,
                     initialCategoryId = initialCategoryId,
                     launchKey = launchNonce,
                     isSaving = isSaving,
                     onDismiss = ::closeOverlay,
-                    onCreateCategory = { name, iconKey, colorHex, onResult ->
+                    onCreateCategory = { name, type, parentId, icon, color, onResult ->
                         lifecycleScope.launch {
-                            onResult(categoryRepository.createCategory(name, iconKey, colorHex))
+                            onResult(container.categoryRepository.createCategory(name, type, parentId, icon, color))
                         }
                     },
-                    onSave = { categoryId, amountSatang, note ->
+                    onSave = { txType, amountMinor, accountId, categoryId, subCategoryId, refundCatId, note ->
                         if (isSaving) return@QuickAddBottomSheet
                         isSaving = true
                         lifecycleScope.launch {
                             try {
-                                expenseRepository.addExpense(
-                                    amountSatang = amountSatang,
-                                    categoryId = categoryId,
+                                container.transactionRepository.saveTransaction(
+                                    type = txType,
+                                    amountMinor = amountMinor,
+                                    accountId = accountId,
+                                    categoryId = if (txType == TransactionType.REFUND) null else categoryId,
+                                    subCategoryId = subCategoryId,
+                                    refundForCategoryId = refundCatId,
+                                    payeeName = null,
                                     note = note,
+                                    timestampMillis = System.currentTimeMillis(),
+                                    hasTime = true,
+                                    currencyCode = prefs.currencyCode,
                                 )
                             } finally {
                                 closeOverlay()
@@ -140,20 +167,18 @@ class QuickAddActivity : ComponentActivity() {
     private fun extractCategoryId(intent: Intent?): Long {
         val extra = intent?.getLongExtra(EXTRA_CATEGORY_ID, -1L) ?: -1L
         if (extra > 0L) return extra
-        return intent?.data?.lastPathSegment?.toLongOrNull() ?: CategoryDefaults.OTHER_ID
+        return intent?.data?.lastPathSegment?.toLongOrNull() ?: SeedDefaults.OTHER_EXPENSE_CATEGORY_ID
     }
 
     companion object {
         const val EXTRA_CATEGORY_ID = "extra_category_id"
 
-        fun createIntent(
-            context: Context,
-            categoryId: Long,
-        ): Intent = Intent(context, QuickAddActivity::class.java).apply {
-            data = Uri.parse("expensetracker://quickadd/$categoryId")
-            putExtra(EXTRA_CATEGORY_ID, categoryId)
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-        }
+        fun createIntent(context: Context, categoryId: Long): Intent =
+            Intent(context, QuickAddActivity::class.java).apply {
+                data = Uri.parse("expensetracker://quickadd/$categoryId")
+                putExtra(EXTRA_CATEGORY_ID, categoryId)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            }
     }
 }
 
@@ -161,16 +186,27 @@ class QuickAddActivity : ComponentActivity() {
 @Composable
 private fun QuickAddBottomSheet(
     categories: List<CategoryEntity>,
+    accounts: List<AccountEntity>,
+    currencySymbol: String,
+    defaultAccountId: Long,
     initialCategoryId: Long,
     launchKey: Int,
     isSaving: Boolean,
     onDismiss: () -> Unit,
-    onCreateCategory: (String, String, String, (Result<CategoryEntity>) -> Unit) -> Unit,
-    onSave: (Long, Long, String) -> Unit,
+    onCreateCategory: (String, CategoryType, Long?, String, String, (Result<CategoryEntity>) -> Unit) -> Unit,
+    onSave: (TransactionType, Long, Long, Long?, Long?, Long?, String?) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedCategoryId by remember(initialCategoryId, launchKey) {
-        mutableLongStateOf(initialCategoryId)
+    var isIncome by remember(launchKey) { mutableStateOf(false) }
+    var isRefund by remember(launchKey) { mutableStateOf(false) }
+    var selectedCategoryId by remember(initialCategoryId, launchKey) { mutableLongStateOf(initialCategoryId) }
+    var selectedSubCategoryId by remember(launchKey) { mutableStateOf<Long?>(null) }
+    var selectedAccountId by remember(defaultAccountId, launchKey) {
+        mutableLongStateOf(
+            accounts.firstOrNull { it.id == defaultAccountId }?.id
+                ?: accounts.firstOrNull()?.id
+                ?: SeedDefaults.CASH_ACCOUNT_ID,
+        )
     }
     var amountText by remember(launchKey) { mutableStateOf("") }
     var noteText by remember(launchKey) { mutableStateOf("") }
@@ -183,11 +219,12 @@ private fun QuickAddBottomSheet(
     val windowInfo = LocalWindowInfo.current
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(categories, launchKey) {
-        if (categories.isNotEmpty() && categories.none { it.id == selectedCategoryId }) {
-            selectedCategoryId = categories.first().id
-        }
+    val effectiveType = if (isIncome && !isRefund) CategoryType.INCOME else CategoryType.EXPENSE
+    val groups = remember(categories, effectiveType) {
+        CategoryRepository.groupByParent(categories, effectiveType)
     }
+    val activeGroup = groups.firstOrNull { it.parent.id == selectedCategoryId } ?: groups.firstOrNull()
+    val effectiveParentId = activeGroup?.parent?.id ?: SeedDefaults.OTHER_EXPENSE_CATEGORY_ID
 
     LaunchedEffect(launchKey, windowInfo.isWindowFocused) {
         if (windowInfo.isWindowFocused && !showNewCategoryDialog) {
@@ -206,13 +243,26 @@ private fun QuickAddBottomSheet(
     }
 
     val submit: () -> Unit = {
-        val satang = CurrencyFormatter.parseThbToSatang(amountText)
-        if (satang == null) {
+        val minor = MoneyFormatter.parseToMinorUnits(amountText)
+        if (minor == null || minor <= 0L) {
             showAmountError = true
             runCatching { focusRequester.requestFocus() }
         } else {
             keyboardController?.hide()
-            onSave(selectedCategoryId, satang, noteText)
+            val txType = when {
+                isIncome && isRefund -> TransactionType.REFUND
+                isIncome -> TransactionType.INCOME
+                else -> TransactionType.EXPENSE
+            }
+            onSave(
+                txType,
+                minor,
+                selectedAccountId,
+                if (txType == TransactionType.REFUND) null else effectiveParentId,
+                selectedSubCategoryId,
+                if (txType == TransactionType.REFUND) effectiveParentId else null,
+                noteText.trim().ifBlank { null },
+            )
         }
     }
 
@@ -228,30 +278,57 @@ private fun QuickAddBottomSheet(
                 .padding(bottom = 20.dp)
                 .navigationBarsPadding()
                 .imePadding(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = "Quick Add Expense",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = !isIncome,
+                    onClick = {
+                        isIncome = false
+                        isRefund = false
+                        selectedSubCategoryId = null
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                ) { Text("Expense") }
+                SegmentedButton(
+                    selected = isIncome,
+                    onClick = {
+                        isIncome = true
+                        selectedSubCategoryId = null
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                ) { Text("Income") }
+            }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            if (isIncome) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Refund (deduct from Expense)", style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = isRefund, onCheckedChange = { isRefund = it })
+                }
+            }
 
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                categories.forEach { category ->
+                groups.forEach { g ->
                     FilterChip(
-                        selected = selectedCategoryId == category.id,
-                        onClick = { selectedCategoryId = category.id },
-                        label = { Text(category.name) },
+                        selected = effectiveParentId == g.parent.id,
+                        onClick = {
+                            selectedCategoryId = g.parent.id
+                            selectedSubCategoryId = null
+                        },
+                        label = { Text(g.parent.name) },
                         leadingIcon = {
                             Icon(
-                                painter = painterResource(CategoryVisuals.iconResFor(category.iconKey)),
+                                painter = painterResource(CategoryVisuals.iconResFor(g.parent.iconName)),
                                 contentDescription = null,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(15.dp),
                             )
                         },
                     )
@@ -262,91 +339,72 @@ private fun QuickAddBottomSheet(
                         showNewCategoryDialog = true
                     },
                     label = { Text("+ New") },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = "Add category",
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
+                    leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp)) },
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                accounts.forEach { acc ->
+                    FilterChip(
+                        selected = selectedAccountId == acc.id,
+                        onClick = { selectedAccountId = acc.id },
+                        label = { Text(acc.name) },
+                    )
+                }
+            }
 
             OutlinedTextField(
                 value = amountText,
-                onValueChange = { raw ->
-                    amountText = CurrencyFormatter.sanitizeAmountInput(raw)
+                onValueChange = {
+                    amountText = MoneyFormatter.sanitizeDecimalInput(it)
                     showAmountError = false
                 },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(focusRequester),
-                label = { Text("Amount (THB)") },
-                prefix = {
-                    Text(
-                        text = "${CurrencyFormatter.CURRENCY_SYMBOL} ",
-                        fontWeight = FontWeight.Bold,
-                    )
-                },
+                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                label = { Text("Amount") },
+                prefix = { Text("$currencySymbol ", fontWeight = FontWeight.Bold) },
                 placeholder = { Text("0") },
                 singleLine = true,
                 isError = showAmountError,
-                supportingText = if (showAmountError) {
-                    { Text("Enter an amount greater than ฿0") }
-                } else {
-                    null
-                },
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Decimal,
-                    imeAction = ImeAction.Next,
-                ),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
                 shape = RoundedCornerShape(14.dp),
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
-
             OutlinedTextField(
                 value = noteText,
-                onValueChange = { noteText = it },
+                onValueChange = { if (it.length <= 500) noteText = it },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("Note (optional)") },
-                placeholder = { Text("e.g. Pad Kra Pao, BTS") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { submit() }),
                 shape = RoundedCornerShape(14.dp),
             )
 
-            Spacer(modifier = Modifier.height(16.dp))
-
             Button(
                 onClick = submit,
                 enabled = !isSaving,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
+                modifier = Modifier.fillMaxWidth().height(50.dp),
                 shape = RoundedCornerShape(14.dp),
             ) {
-                Text(
-                    text = if (isSaving) "Saving…" else "Save",
-                    style = MaterialTheme.typography.titleMedium,
-                )
+                Text(if (isSaving) "Saving…" else "Save", style = MaterialTheme.typography.titleMedium)
             }
         }
     }
 
     if (showNewCategoryDialog) {
-        CategoryFormDialog(
-            editingCategory = null,
+        InlineCategoryDialog(
+            title = "New ${effectiveType.label} Category",
+            categoryType = effectiveType,
             errorMessage = newCategoryError,
             onDismiss = {
                 showNewCategoryDialog = false
                 newCategoryError = null
             },
-            onSave = { name, iconKey, colorHex ->
-                onCreateCategory(name, iconKey, colorHex) { result ->
+            onSave = { name, icon, color ->
+                onCreateCategory(name, effectiveType, null, icon, color) { result ->
                     result.fold(
                         onSuccess = { created ->
                             selectedCategoryId = created.id
@@ -358,9 +416,7 @@ private fun QuickAddBottomSheet(
                                 keyboardController?.show()
                             }
                         },
-                        onFailure = { error ->
-                            newCategoryError = error.localizedMessage ?: "Could not create category"
-                        },
+                        onFailure = { error -> newCategoryError = error.localizedMessage ?: "Failed" },
                     )
                 }
             },

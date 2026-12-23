@@ -28,6 +28,17 @@ object CategoryVisuals {
         CategoryIconOption("travel", "Travel", R.drawable.ic_cat_travel),
         CategoryIconOption("pets", "Pets", R.drawable.ic_cat_pets),
         CategoryIconOption("work", "Work", R.drawable.ic_cat_work),
+        CategoryIconOption("salary", "Salary", R.drawable.ic_salary),
+        CategoryIconOption("freelance", "Freelance", R.drawable.ic_freelance),
+        CategoryIconOption("investment", "Invest", R.drawable.ic_investment),
+        CategoryIconOption("ewallet", "Mobile", R.drawable.ic_ewallet),
+    )
+
+    val accountIcons: List<CategoryIconOption> = listOf(
+        CategoryIconOption("wallet", "Cash", R.drawable.ic_wallet),
+        CategoryIconOption("bank", "Bank", R.drawable.ic_bank),
+        CategoryIconOption("credit_card", "Card", R.drawable.ic_credit_card),
+        CategoryIconOption("ewallet", "E-Wallet", R.drawable.ic_ewallet),
     )
 
     val presetColors: List<String> = listOf(
@@ -45,7 +56,8 @@ object CategoryVisuals {
         "#65A30D",
     )
 
-    private val iconsByKey: Map<String, Int> = iconOptions.associate { it.key to it.iconRes }
+    private val iconsByKey: Map<String, Int> = (iconOptions + accountIcons)
+        .associate { it.key to it.iconRes }
 
     @DrawableRes
     fun iconResFor(iconKey: String): Int = iconsByKey[iconKey.lowercase()] ?: R.drawable.ic_other
