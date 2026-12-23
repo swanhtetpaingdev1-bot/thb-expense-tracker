@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">THB Expenses</string>
+    <string name="widget_description">View today and monthly THB spend with 1-tap quick-add buttons</string>
+    <string name="widget_loading_text">Loading THB expenses…</string>
+    <string name="widget_preview_today_label">Today</string>
+    <string name="widget_preview_today_amount">฿185</string>
+    <string name="widget_preview_month_label">This Month</string>
+    <string name="widget_preview_month_amount">฿8,450</string>
+    <string name="widget_btn_food">Food</string>
+    <string name="widget_btn_transport">Transport</string>
+    <string name="widget_btn_shopping">Shopping</string>
+    <string name="widget_btn_other">+ Other</string>
+</resources>
