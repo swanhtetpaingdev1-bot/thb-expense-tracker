@@ -1,7 +1,6 @@
 package com.expensetracker.app.ui.dashboard
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,20 +20,27 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.expensetracker.app.ui.CategoryBreakdownItem
-import com.expensetracker.app.ui.theme.categoryColor
+import com.expensetracker.app.ui.theme.CategoryVisuals
 import com.expensetracker.app.util.CurrencyFormatter
 import kotlin.math.roundToInt
 
 @Composable
 fun CategoryBreakdownBar(
     items: List<CategoryBreakdownItem>,
-    monthTotalSatang: Long,
+    periodTotalSatang: Long,
     modifier: Modifier = Modifier,
 ) {
-    val isDark = isSystemInDarkTheme()
-    val nonZeroItems = items.filter { it.totalSatang > 0L }
+    val nonZeroItems = items
+        .filter { it.totalSatang > 0L }
+        .sortedByDescending { it.totalSatang }
+    val legendItems = if (periodTotalSatang > 0L && nonZeroItems.isNotEmpty()) {
+        nonZeroItems
+    } else {
+        items.take(4)
+    }
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -44,13 +50,13 @@ fun CategoryBreakdownBar(
                 .clip(RoundedCornerShape(6.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
-            if (monthTotalSatang > 0L && nonZeroItems.isNotEmpty()) {
+            if (periodTotalSatang > 0L && nonZeroItems.isNotEmpty()) {
                 nonZeroItems.forEach { item ->
                     Box(
                         modifier = Modifier
                             .weight(item.share.coerceAtLeast(0.01f))
                             .fillMaxHeight()
-                            .background(categoryColor(item.category, isDark)),
+                            .background(CategoryVisuals.parseColorHex(item.category.colorHex)),
                     )
                 }
             }
@@ -58,7 +64,7 @@ fun CategoryBreakdownBar(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        val rows = items.chunked(2)
+        val rows = legendItems.chunked(2)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             rows.forEach { pair ->
                 Row(
@@ -68,7 +74,6 @@ fun CategoryBreakdownBar(
                     pair.forEach { item ->
                         CategoryLegendCell(
                             item = item,
-                            isDark = isDark,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -84,7 +89,6 @@ fun CategoryBreakdownBar(
 @Composable
 private fun CategoryLegendCell(
     item: CategoryBreakdownItem,
-    isDark: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val percent = (item.share * 100f).roundToInt()
@@ -96,15 +100,16 @@ private fun CategoryLegendCell(
             modifier = Modifier
                 .size(10.dp)
                 .clip(CircleShape)
-                .background(categoryColor(item.category, isDark)),
+                .background(CategoryVisuals.parseColorHex(item.category.colorHex)),
         )
         Spacer(modifier = Modifier.width(6.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "${item.category.displayName} · $percent%",
+                text = "${item.category.name} · $percent%",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = CurrencyFormatter.formatThb(item.totalSatang),

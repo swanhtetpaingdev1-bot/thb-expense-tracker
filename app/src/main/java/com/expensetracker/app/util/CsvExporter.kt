@@ -26,6 +26,7 @@ object CsvExporter {
 
     fun buildCsv(
         expenses: List<ExpenseEntity>,
+        categoryNamesById: Map<Long, String>,
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): String {
         val builder = StringBuilder()
@@ -35,6 +36,7 @@ object CsvExporter {
             val date = zoned.toLocalDate().format(dateFormatter)
             val time = zoned.toLocalTime().format(timeFormatter)
             val amount = CurrencyFormatter.formatCsvAmount(expense.amountSatang)
+            val categoryName = categoryNamesById[expense.categoryId] ?: "Other"
             builder
                 .append(expense.id)
                 .append(',')
@@ -42,7 +44,7 @@ object CsvExporter {
                 .append(',')
                 .append(escapeCsvField(time))
                 .append(',')
-                .append(escapeCsvField(expense.category.displayName))
+                .append(escapeCsvField(categoryName))
                 .append(',')
                 .append(amount)
                 .append(',')
@@ -67,9 +69,10 @@ object CsvExporter {
         context: Context,
         uri: Uri,
         expenses: List<ExpenseEntity>,
+        categoryNamesById: Map<Long, String>,
     ) {
         withContext(Dispatchers.IO) {
-            val csvContent = UTF8_BOM + buildCsv(expenses)
+            val csvContent = UTF8_BOM + buildCsv(expenses, categoryNamesById)
             val stream = context.contentResolver.openOutputStream(uri)
                 ?: error("Unable to open output stream for selected file")
             stream.bufferedWriter(Charsets.UTF_8).use { writer ->
@@ -81,11 +84,12 @@ object CsvExporter {
     suspend fun createShareIntent(
         context: Context,
         expenses: List<ExpenseEntity>,
+        categoryNamesById: Map<Long, String>,
     ): Intent =
         withContext(Dispatchers.IO) {
             val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
             val file = File(exportDir, defaultFileName())
-            val csvContent = UTF8_BOM + buildCsv(expenses)
+            val csvContent = UTF8_BOM + buildCsv(expenses, categoryNamesById)
             file.writeText(csvContent, Charsets.UTF_8)
 
             val uri = FileProvider.getUriForFile(

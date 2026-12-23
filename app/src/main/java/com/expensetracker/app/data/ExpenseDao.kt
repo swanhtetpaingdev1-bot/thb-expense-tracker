@@ -13,6 +13,19 @@ interface ExpenseDao {
     @Query("SELECT * FROM expenses ORDER BY timestampMillis DESC, id DESC")
     fun observeAllExpenses(): Flow<List<ExpenseEntity>>
 
+    @Query(
+        "SELECT * FROM expenses " +
+            "WHERE timestampMillis >= :startInclusive AND timestampMillis < :endExclusive " +
+            "ORDER BY timestampMillis DESC, id DESC",
+    )
+    fun observeExpensesBetween(
+        startInclusive: Long,
+        endExclusive: Long,
+    ): Flow<List<ExpenseEntity>>
+
+    @Query("SELECT COUNT(*) FROM expenses")
+    fun observeTotalExpenseCount(): Flow<Int>
+
     @Query("SELECT * FROM expenses ORDER BY timestampMillis DESC, id DESC")
     suspend fun getAllExpensesForExport(): List<ExpenseEntity>
 
@@ -35,14 +48,20 @@ interface ExpenseDao {
     ): Long
 
     @Query(
-        "SELECT category, COALESCE(SUM(amountSatang), 0) AS totalSatang FROM expenses " +
+        "SELECT categoryId, COALESCE(SUM(amountSatang), 0) AS totalSatang FROM expenses " +
             "WHERE timestampMillis >= :startInclusive AND timestampMillis < :endExclusive " +
-            "GROUP BY category",
+            "GROUP BY categoryId",
     )
     fun observeCategoryTotalsBetween(
         startInclusive: Long,
         endExclusive: Long,
     ): Flow<List<CategorySpendTuple>>
+
+    @Query("UPDATE expenses SET categoryId = :newCategoryId WHERE categoryId = :oldCategoryId")
+    suspend fun reassignCategory(
+        oldCategoryId: Long,
+        newCategoryId: Long,
+    )
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(expense: ExpenseEntity): Long

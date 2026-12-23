@@ -15,6 +15,13 @@ class ExpenseRepository private constructor(
 ) {
     fun observeAllExpenses(): Flow<List<ExpenseEntity>> = dao.observeAllExpenses()
 
+    fun observeExpensesBetween(
+        startInclusive: Long,
+        endExclusive: Long,
+    ): Flow<List<ExpenseEntity>> = dao.observeExpensesBetween(startInclusive, endExclusive)
+
+    fun observeTotalExpenseCount(): Flow<Int> = dao.observeTotalExpenseCount()
+
     fun observeTotalBetween(
         startInclusive: Long,
         endExclusive: Long,
@@ -45,7 +52,7 @@ class ExpenseRepository private constructor(
 
     suspend fun addExpense(
         amountSatang: Long,
-        category: ExpenseCategory,
+        categoryId: Long,
         note: String,
         timestampMillis: Long = System.currentTimeMillis(),
     ): Long {
@@ -53,7 +60,7 @@ class ExpenseRepository private constructor(
             dao.insert(
                 ExpenseEntity(
                     amountSatang = amountSatang,
-                    category = category,
+                    categoryId = categoryId,
                     note = note.trim(),
                     timestampMillis = timestampMillis,
                 ),

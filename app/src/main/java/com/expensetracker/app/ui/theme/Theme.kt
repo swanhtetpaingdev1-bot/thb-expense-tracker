@@ -5,8 +5,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
-import com.expensetracker.app.data.ExpenseCategory
 
 private val LightColorScheme = lightColorScheme(
     primary = TealPrimaryLight,
@@ -63,14 +61,4 @@ fun ExpenseTrackerTheme(
         typography = ExpenseTypography,
         content = content,
     )
-}
-
-fun categoryColor(
-    category: ExpenseCategory,
-    darkTheme: Boolean,
-): Color = when (category) {
-    ExpenseCategory.FOOD -> if (darkTheme) CategoryFoodDark else CategoryFoodLight
-    ExpenseCategory.TRANSPORT -> if (darkTheme) CategoryTransportDark else CategoryTransportLight
-    ExpenseCategory.SHOPPING -> if (darkTheme) CategoryShoppingDark else CategoryShoppingLight
-    ExpenseCategory.OTHER -> if (darkTheme) CategoryOtherDark else CategoryOtherLight
 }

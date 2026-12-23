@@ -2,7 +2,6 @@ package com.expensetracker.app.ui.dashboard
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +30,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -55,21 +57,28 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.expensetracker.app.data.ExpenseCategory
+import com.expensetracker.app.R
+import com.expensetracker.app.data.CategoryDefaults
+import com.expensetracker.app.data.CategoryEntity
 import com.expensetracker.app.data.ExpenseEntity
 import com.expensetracker.app.ui.MainUiState
-import com.expensetracker.app.ui.theme.categoryColor
+import com.expensetracker.app.ui.theme.CategoryVisuals
 import com.expensetracker.app.util.CurrencyFormatter
 import com.expensetracker.app.util.DateRangeUtils
+import com.expensetracker.app.util.PeriodMode
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(
     uiState: MainUiState,
+    onSelectPeriodMode: (PeriodMode) -> Unit,
+    onPreviousPeriod: () -> Unit,
+    onNextPeriod: () -> Unit,
     onOpenSettings: () -> Unit,
-    onAddExpense: (ExpenseCategory, Long, String) -> Unit,
-    onUpdateExpense: (ExpenseEntity, ExpenseCategory, Long, String) -> Unit,
+    onCreateCategory: (String, String, String, (Result<CategoryEntity>) -> Unit) -> Unit,
+    onAddExpense: (Long, Long, String) -> Unit,
+    onUpdateExpense: (ExpenseEntity, Long, Long, String) -> Unit,
     onDeleteExpense: (ExpenseEntity) -> Unit,
     onRestoreExpense: (ExpenseEntity) -> Unit,
 ) {
@@ -78,6 +87,10 @@ fun MainScreen(
 
     var showEditor by remember { mutableStateOf(false) }
     var editingExpense by remember { mutableStateOf<ExpenseEntity?>(null) }
+
+    val fallbackCategory = remember {
+        CategoryDefaults.defaultCategories().first { it.id == CategoryDefaults.OTHER_ID }
+    }
 
     val deleteWithUndo: (ExpenseEntity) -> Unit = { target ->
         onDeleteExpense(target)
@@ -140,25 +153,36 @@ fun MainScreen(
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
-                top = 8.dp,
+                top = 4.dp,
                 bottom = 96.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            item(key = "period_controls") {
+                PeriodControls(
+                    selectedMode = uiState.periodMode,
+                    periodLabel = uiState.periodLabel,
+                    canGoNext = uiState.canGoNext,
+                    onSelectMode = onSelectPeriodMode,
+                    onPrevious = onPreviousPeriod,
+                    onNext = onNextPeriod,
+                )
+            }
+
             item(key = "summary_card") {
-                MonthlySummaryCard(uiState = uiState)
+                PeriodSummaryCard(uiState = uiState)
             }
 
             item(key = "section_header") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 8.dp, bottom = 2.dp),
+                        .padding(top = 6.dp, bottom = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Recent Expenses",
+                        text = "${uiState.periodMode.label} Expenses",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onBackground,
                     )
@@ -172,15 +196,17 @@ fun MainScreen(
 
             if (uiState.expenses.isEmpty()) {
                 item(key = "empty_state") {
-                    EmptyExpensesCard()
+                    EmptyExpensesCard(periodLabel = uiState.periodLabel)
                 }
             } else {
                 items(
                     items = uiState.expenses,
                     key = { it.id },
                 ) { expense ->
+                    val category = uiState.categoriesById[expense.categoryId] ?: fallbackCategory
                     SwipeableExpenseRow(
                         expense = expense,
+                        category = category,
                         onClick = {
                             editingExpense = expense
                             showEditor = true
@@ -195,16 +221,18 @@ fun MainScreen(
     if (showEditor) {
         val currentTarget = editingExpense
         ExpenseEditorSheet(
+            categories = uiState.categories,
             editingExpense = currentTarget,
             onDismiss = {
                 showEditor = false
                 editingExpense = null
             },
-            onSave = { category, amountSatang, note ->
+            onCreateCategory = onCreateCategory,
+            onSave = { categoryId, amountSatang, note ->
                 if (currentTarget == null) {
-                    onAddExpense(category, amountSatang, note)
+                    onAddExpense(categoryId, amountSatang, note)
                 } else {
-                    onUpdateExpense(currentTarget, category, amountSatang, note)
+                    onUpdateExpense(currentTarget, categoryId, amountSatang, note)
                 }
                 showEditor = false
                 editingExpense = null
@@ -222,8 +250,70 @@ fun MainScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MonthlySummaryCard(uiState: MainUiState) {
+private fun PeriodControls(
+    selectedMode: PeriodMode,
+    periodLabel: String,
+    canGoNext: Boolean,
+    onSelectMode: (PeriodMode) -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            PeriodMode.entries.forEachIndexed { index, mode ->
+                SegmentedButton(
+                    selected = selectedMode == mode,
+                    onClick = { onSelectMode(mode) },
+                    shape = SegmentedButtonDefaults.itemShape(
+                        index = index,
+                        count = PeriodMode.entries.size,
+                    ),
+                ) {
+                    Text(mode.label)
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onPrevious) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_chevron_left),
+                    contentDescription = "Previous ${selectedMode.label.lowercase()}",
+                )
+            }
+
+            Text(
+                text = periodLabel,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            IconButton(
+                onClick = onNext,
+                enabled = canGoNext,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_chevron_right),
+                    contentDescription = "Next ${selectedMode.label.lowercase()}",
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PeriodSummaryCard(uiState: MainUiState) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
@@ -243,7 +333,7 @@ private fun MonthlySummaryCard(uiState: MainUiState) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = uiState.monthLabel,
+                    text = "${uiState.periodMode.label} Total",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -264,7 +354,7 @@ private fun MonthlySummaryCard(uiState: MainUiState) {
             Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = CurrencyFormatter.formatThb(uiState.monthTotalSatang),
+                text = CurrencyFormatter.formatThb(uiState.periodTotalSatang),
                 style = MaterialTheme.typography.headlineLarge,
                 color = MaterialTheme.colorScheme.onSurface,
             )
@@ -273,7 +363,7 @@ private fun MonthlySummaryCard(uiState: MainUiState) {
 
             CategoryBreakdownBar(
                 items = uiState.categoryBreakdown,
-                monthTotalSatang = uiState.monthTotalSatang,
+                periodTotalSatang = uiState.periodTotalSatang,
             )
         }
     }
@@ -283,6 +373,7 @@ private fun MonthlySummaryCard(uiState: MainUiState) {
 @Composable
 private fun SwipeableExpenseRow(
     expense: ExpenseEntity,
+    category: CategoryEntity,
     onClick: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -320,6 +411,7 @@ private fun SwipeableExpenseRow(
     ) {
         ExpenseRowCard(
             expense = expense,
+            category = category,
             onClick = onClick,
         )
     }
@@ -328,11 +420,11 @@ private fun SwipeableExpenseRow(
 @Composable
 private fun ExpenseRowCard(
     expense: ExpenseEntity,
+    category: CategoryEntity,
     onClick: () -> Unit,
 ) {
-    val isDark = isSystemInDarkTheme()
-    val accent = categoryColor(expense.category, isDark)
-    val primaryLabel = expense.note.ifBlank { expense.category.displayName }
+    val accent = CategoryVisuals.parseColorHex(category.colorHex)
+    val primaryLabel = expense.note.ifBlank { category.name }
 
     Surface(
         modifier = Modifier
@@ -357,8 +449,8 @@ private fun ExpenseRowCard(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    painter = painterResource(expense.category.iconRes),
-                    contentDescription = expense.category.displayName,
+                    painter = painterResource(CategoryVisuals.iconResFor(category.iconKey)),
+                    contentDescription = category.name,
                     tint = accent,
                     modifier = Modifier.size(20.dp),
                 )
@@ -376,7 +468,7 @@ private fun ExpenseRowCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${expense.category.displayName} · ${DateRangeUtils.formatExpenseTimestamp(expense.timestampMillis)}",
+                    text = "${category.name} · ${DateRangeUtils.formatExpenseTimestamp(expense.timestampMillis)}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -397,7 +489,7 @@ private fun ExpenseRowCard(
 }
 
 @Composable
-private fun EmptyExpensesCard() {
+private fun EmptyExpensesCard(periodLabel: String) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -410,13 +502,13 @@ private fun EmptyExpensesCard() {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
-                text = "No expenses logged yet",
+                text = "No expenses in $periodLabel",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Tap + below or add the THB Expenses widget to your home screen for 2-second logging.",
+                text = "Tap + below or use the THB Expenses home-screen widget to log an expense in 2 seconds.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

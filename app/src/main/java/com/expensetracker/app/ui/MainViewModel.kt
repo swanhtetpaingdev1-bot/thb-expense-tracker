@@ -5,12 +5,15 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.expensetracker.app.data.CategoryDefaults
+import com.expensetracker.app.data.CategoryEntity
+import com.expensetracker.app.data.CategoryRepository
 import com.expensetracker.app.data.CategorySpendTuple
-import com.expensetracker.app.data.ExpenseCategory
 import com.expensetracker.app.data.ExpenseEntity
 import com.expensetracker.app.data.ExpenseRepository
 import com.expensetracker.app.util.CsvExporter
 import com.expensetracker.app.util.DateRangeUtils
+import com.expensetracker.app.util.PeriodMode
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -24,45 +27,78 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 data class CategoryBreakdownItem(
-    val category: ExpenseCategory,
+    val category: CategoryEntity,
     val totalSatang: Long,
     val share: Float,
 )
 
 data class MainUiState(
-    val monthLabel: String = DateRangeUtils.currentMonthLabel(),
-    val monthTotalSatang: Long = 0L,
+    val periodMode: PeriodMode = PeriodMode.MONTH,
+    val periodLabel: String = DateRangeUtils.currentMonthLabel(),
+    val canGoNext: Boolean = false,
+    val periodTotalSatang: Long = 0L,
     val todayTotalSatang: Long = 0L,
-    val categoryBreakdown: List<CategoryBreakdownItem> = ExpenseCategory.entries.map {
-        CategoryBreakdownItem(category = it, totalSatang = 0L, share = 0f)
-    },
+    val categories: List<CategoryEntity> = CategoryDefaults.defaultCategories(),
+    val categoriesById: Map<Long, CategoryEntity> = CategoryDefaults.defaultCategories().associateBy { it.id },
+    val categoryBreakdown: List<CategoryBreakdownItem> = emptyList(),
     val expenses: List<ExpenseEntity> = emptyList(),
+    val totalSavedExpenseCount: Int = 0,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(application: Application) : AndroidViewModel(application) {
-    private val repository = ExpenseRepository.getInstance(application)
-    private val activeDate = MutableStateFlow(LocalDate.now())
+    private val expenseRepository = ExpenseRepository.getInstance(application)
+    private val categoryRepository = CategoryRepository.getInstance(application)
 
-    val uiState: StateFlow<MainUiState> = activeDate.flatMapLatest { date ->
+    private val activeDate = MutableStateFlow(LocalDate.now())
+    private val periodMode = MutableStateFlow(PeriodMode.MONTH)
+    private val periodOffset = MutableStateFlow(0)
+
+    init {
+        viewModelScope.launch {
+            categoryRepository.ensureSeeded()
+        }
+    }
+
+    private val periodParams = combine(activeDate, periodMode, periodOffset) { date, mode, offset ->
         val zoneId = ZoneId.systemDefault()
         val fixedClock = Clock.fixed(date.atStartOfDay(zoneId).toInstant(), zoneId)
-        val todayRange = DateRangeUtils.todayRange(clock = fixedClock, zoneId = zoneId)
-        val monthRange = DateRangeUtils.currentMonthRange(clock = fixedClock, zoneId = zoneId)
-        val monthLabel = DateRangeUtils.currentMonthLabel(clock = fixedClock, zoneId = zoneId)
+        val selection = DateRangeUtils.periodSelection(mode, offset, fixedClock, zoneId)
+        val todayRange = DateRangeUtils.todayRange(fixedClock, zoneId)
+        Triple(selection, todayRange, date)
+    }
 
-        combine(
-            repository.observeAllExpenses(),
-            repository.observeTotalBetween(todayRange.startInclusive, todayRange.endExclusive),
-            repository.observeTotalBetween(monthRange.startInclusive, monthRange.endExclusive),
-            repository.observeCategoryTotalsBetween(monthRange.startInclusive, monthRange.endExclusive),
-        ) { expenses, todayTotal, monthTotal, categoryTotals ->
+    val uiState: StateFlow<MainUiState> = periodParams.flatMapLatest { (selection, todayRange, _) ->
+        val range = selection.range
+        val periodDataFlow = combine(
+            expenseRepository.observeExpensesBetween(range.startInclusive, range.endExclusive),
+            expenseRepository.observeTotalBetween(range.startInclusive, range.endExclusive),
+            expenseRepository.observeCategoryTotalsBetween(range.startInclusive, range.endExclusive),
+        ) { expenses, periodTotal, categoryTotals ->
+            Triple(expenses, periodTotal, categoryTotals)
+        }
+
+        val metaFlow = combine(
+            categoryRepository.observeCategories(),
+            expenseRepository.observeTotalBetween(todayRange.startInclusive, todayRange.endExclusive),
+            expenseRepository.observeTotalExpenseCount(),
+        ) { categories, todayTotal, totalCount ->
+            Triple(categories, todayTotal, totalCount)
+        }
+
+        combine(periodDataFlow, metaFlow) { (expenses, periodTotal, categoryTotals), (categories, todayTotal, totalCount) ->
+            val effectiveCategories = categories.ifEmpty { CategoryDefaults.defaultCategories() }
             MainUiState(
-                monthLabel = monthLabel,
-                monthTotalSatang = monthTotal,
+                periodMode = selection.mode,
+                periodLabel = selection.label,
+                canGoNext = selection.canGoNext,
+                periodTotalSatang = periodTotal,
                 todayTotalSatang = todayTotal,
-                categoryBreakdown = buildBreakdown(categoryTotals, monthTotal),
+                categories = effectiveCategories,
+                categoriesById = effectiveCategories.associateBy { it.id },
+                categoryBreakdown = buildBreakdown(effectiveCategories, categoryTotals, periodTotal),
                 expenses = expenses,
+                totalSavedExpenseCount = totalCount,
             )
         }
     }.stateIn(
@@ -78,15 +114,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setPeriodMode(mode: PeriodMode) {
+        if (periodMode.value != mode) {
+            periodMode.value = mode
+            periodOffset.value = 0
+        }
+    }
+
+    fun previousPeriod() {
+        periodOffset.value -= 1
+    }
+
+    fun nextPeriod() {
+        if (periodOffset.value < 0) {
+            periodOffset.value += 1
+        }
+    }
+
     fun addExpense(
-        category: ExpenseCategory,
+        categoryId: Long,
         amountSatang: Long,
         note: String,
     ) {
         viewModelScope.launch {
-            repository.addExpense(
+            expenseRepository.addExpense(
                 amountSatang = amountSatang,
-                category = category,
+                categoryId = categoryId,
                 note = note,
             )
         }
@@ -94,14 +147,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateExpense(
         original: ExpenseEntity,
-        category: ExpenseCategory,
+        categoryId: Long,
         amountSatang: Long,
         note: String,
     ) {
         viewModelScope.launch {
-            repository.updateExpense(
+            expenseRepository.updateExpense(
                 original.copy(
-                    category = category,
+                    categoryId = categoryId,
                     amountSatang = amountSatang,
                     note = note,
                 ),
@@ -111,13 +164,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteExpense(expense: ExpenseEntity) {
         viewModelScope.launch {
-            repository.deleteExpense(expense)
+            expenseRepository.deleteExpense(expense)
         }
     }
 
     fun restoreExpense(expense: ExpenseEntity) {
         viewModelScope.launch {
-            repository.restoreExpense(expense)
+            expenseRepository.restoreExpense(expense)
+        }
+    }
+
+    fun createCategory(
+        name: String,
+        iconKey: String,
+        colorHex: String,
+        onResult: (Result<CategoryEntity>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            onResult(categoryRepository.createCategory(name, iconKey, colorHex))
+        }
+    }
+
+    fun updateCategory(
+        id: Long,
+        name: String,
+        iconKey: String,
+        colorHex: String,
+        onResult: (Result<CategoryEntity>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            onResult(categoryRepository.updateCategory(id, name, iconKey, colorHex))
+        }
+    }
+
+    fun moveCategory(
+        id: Long,
+        moveUp: Boolean,
+        onResult: (Result<Unit>) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            onResult(categoryRepository.moveCategory(id, moveUp))
+        }
+    }
+
+    fun toggleWidgetPin(
+        id: Long,
+        onResult: (Result<Boolean>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            onResult(categoryRepository.toggleWidgetPin(id))
+        }
+    }
+
+    fun deleteCategory(
+        id: Long,
+        onResult: (Result<Unit>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            onResult(categoryRepository.deleteCategory(id))
         }
     }
 
@@ -127,8 +231,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             val result = runCatching {
-                val expenses = repository.getAllExpensesForExport()
-                CsvExporter.writeCsvToUri(getApplication(), uri, expenses)
+                val expenses = expenseRepository.getAllExpensesForExport()
+                val categoryNames = categoryRepository.getAllCategoriesSync().associate { it.id to it.name }
+                CsvExporter.writeCsvToUri(getApplication(), uri, expenses, categoryNames)
                 expenses.size
             }
             onResult(result)
@@ -138,22 +243,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun buildShareCsvIntent(onResult: (Result<Intent>) -> Unit) {
         viewModelScope.launch {
             val result = runCatching {
-                val expenses = repository.getAllExpensesForExport()
-                CsvExporter.createShareIntent(getApplication(), expenses)
+                val expenses = expenseRepository.getAllExpensesForExport()
+                val categoryNames = categoryRepository.getAllCategoriesSync().associate { it.id to it.name }
+                CsvExporter.createShareIntent(getApplication(), expenses, categoryNames)
             }
             onResult(result)
         }
     }
 
     private fun buildBreakdown(
+        categories: List<CategoryEntity>,
         tuples: List<CategorySpendTuple>,
-        monthTotal: Long,
+        periodTotal: Long,
     ): List<CategoryBreakdownItem> {
-        val byCategory = tuples.associateBy { it.category }
-        return ExpenseCategory.entries.map { category ->
-            val total = byCategory[category]?.totalSatang ?: 0L
-            val share = if (monthTotal > 0L) {
-                total.toFloat() / monthTotal.toFloat()
+        val byCategoryId = tuples.associateBy { it.categoryId }
+        return categories.map { category ->
+            val total = byCategoryId[category.id]?.totalSatang ?: 0L
+            val share = if (periodTotal > 0L) {
+                total.toFloat() / periodTotal.toFloat()
             } else {
                 0f
             }

@@ -37,30 +37,45 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import com.expensetracker.app.MainActivity
-import com.expensetracker.app.data.ExpenseCategory
+import com.expensetracker.app.data.CategoryDefaults
+import com.expensetracker.app.data.CategoryEntity
+import com.expensetracker.app.data.CategoryRepository
 import com.expensetracker.app.data.ExpenseRepository
 import com.expensetracker.app.data.SpendSummary
 import com.expensetracker.app.ui.quickadd.QuickAddActivity
+import com.expensetracker.app.ui.theme.CategoryVisuals
 import com.expensetracker.app.util.CurrencyFormatter
+
+private data class WidgetUiState(
+    val summary: SpendSummary,
+    val categories: List<CategoryEntity>,
+)
 
 class ExpenseGlanceWidget : GlanceAppWidget() {
     override val stateDefinition = PreferencesGlanceStateDefinition
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val repository = ExpenseRepository.getInstance(context)
-        val initialSummary = repository.getSpendSummarySync()
+        val expenseRepository = ExpenseRepository.getInstance(context)
+        val categoryRepository = CategoryRepository.getInstance(context)
+        val initialState = WidgetUiState(
+            summary = expenseRepository.getSpendSummarySync(),
+            categories = categoryRepository.getWidgetCategoriesSync(),
+        )
 
         provideContent {
             val prefs = currentState<Preferences>()
             val refreshToken = prefs[WidgetUpdater.REFRESH_TOKEN_KEY] ?: 0L
-            val summary by produceState(initialValue = initialSummary, key1 = refreshToken) {
-                value = repository.getSpendSummarySync()
+            val state by produceState(initialValue = initialState, key1 = refreshToken) {
+                value = WidgetUiState(
+                    summary = expenseRepository.getSpendSummarySync(),
+                    categories = categoryRepository.getWidgetCategoriesSync(),
+                )
             }
 
             GlanceTheme {
                 ExpenseWidgetContent(
                     context = context,
-                    summary = summary,
+                    state = state,
                 )
             }
         }
@@ -70,7 +85,7 @@ class ExpenseGlanceWidget : GlanceAppWidget() {
 @Composable
 private fun ExpenseWidgetContent(
     context: Context,
-    summary: SpendSummary,
+    state: WidgetUiState,
 ) {
     val openAppIntent = Intent(context, MainActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -102,7 +117,7 @@ private fun ExpenseWidgetContent(
                     ),
                 )
                 Text(
-                    text = CurrencyFormatter.formatThb(summary.todaySatang),
+                    text = CurrencyFormatter.formatThb(state.summary.todaySatang),
                     style = TextStyle(
                         color = GlanceTheme.colors.onSurface,
                         fontSize = 20.sp,
@@ -125,7 +140,7 @@ private fun ExpenseWidgetContent(
                     ),
                 )
                 Text(
-                    text = CurrencyFormatter.formatThb(summary.monthSatang),
+                    text = CurrencyFormatter.formatThb(state.summary.monthSatang),
                     style = TextStyle(
                         color = GlanceTheme.colors.primary,
                         fontSize = 18.sp,
@@ -140,11 +155,11 @@ private fun ExpenseWidgetContent(
             modifier = GlanceModifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ExpenseCategory.entries.forEachIndexed { index, category ->
+            state.categories.take(CategoryDefaults.MAX_WIDGET_CATEGORIES).forEachIndexed { index, category ->
                 if (index > 0) {
                     Spacer(modifier = GlanceModifier.width(6.dp))
                 }
-                val isOther = category == ExpenseCategory.OTHER
+                val isOther = CategoryDefaults.isProtectedOther(category)
                 val bgColor = if (isOther) {
                     GlanceTheme.colors.primary
                 } else {
@@ -162,20 +177,20 @@ private fun ExpenseWidgetContent(
                         .height(48.dp)
                         .background(bgColor)
                         .cornerRadius(12.dp)
-                        .clickable(actionStartActivity(QuickAddActivity.createIntent(context, category)))
+                        .clickable(actionStartActivity(QuickAddActivity.createIntent(context, category.id)))
                         .padding(horizontal = 4.dp, vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Image(
-                        provider = ImageProvider(category.iconRes),
-                        contentDescription = category.widgetLabel,
+                        provider = ImageProvider(CategoryVisuals.iconResFor(category.iconKey)),
+                        contentDescription = category.widgetButtonLabel,
                         modifier = GlanceModifier.size(16.dp),
                         colorFilter = ColorFilter.tint(fgColor),
                     )
                     Spacer(modifier = GlanceModifier.height(2.dp))
                     Text(
-                        text = category.widgetLabel,
+                        text = category.widgetButtonLabel,
                         style = TextStyle(
                             color = fgColor,
                             fontSize = 10.sp,

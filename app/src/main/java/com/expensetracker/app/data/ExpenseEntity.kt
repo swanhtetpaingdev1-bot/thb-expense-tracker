@@ -6,18 +6,21 @@ import androidx.room.PrimaryKey
 
 @Entity(
     tableName = "expenses",
-    indices = [Index(value = ["timestampMillis"])],
+    indices = [
+        Index(value = ["timestampMillis"]),
+        Index(value = ["categoryId"]),
+    ],
 )
 data class ExpenseEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val amountSatang: Long,
-    val category: ExpenseCategory,
+    val categoryId: Long,
     val note: String = "",
     val timestampMillis: Long = System.currentTimeMillis(),
 )
 
 data class CategorySpendTuple(
-    val category: ExpenseCategory,
+    val categoryId: Long,
     val totalSatang: Long,
 )
 
