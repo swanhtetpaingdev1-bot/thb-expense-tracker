@@ -218,7 +218,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             allTransactions = core.transactions,
             payeeSuggestions = aux.payees,
             expenseSmartSuggestions = aux.expSuggestions,
-            incomeSmartSuggestions = aux.incSug,
+            incomeSmartSuggestions = aux.incSuggestions,
             streakSummary = aux.streak,
             homeWindow = homeWin,
             homeCashFlow = homeCashFlow,

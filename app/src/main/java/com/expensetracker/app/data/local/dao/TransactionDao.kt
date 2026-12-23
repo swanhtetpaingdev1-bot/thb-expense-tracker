@@ -64,9 +64,10 @@ interface TransactionDao {
     ): Int
 
     @Query(
-        "SELECT DISTINCT payeeName FROM transactions " +
+        "SELECT payeeName FROM transactions " +
             "WHERE payeeName IS NOT NULL AND TRIM(payeeName) != '' " +
-            "ORDER BY timestampMillis DESC LIMIT 60",
+            "GROUP BY payeeName " +
+            "ORDER BY MAX(timestampMillis) DESC LIMIT 60",
     )
     fun observeRecentPayees(): Flow<List<String>>
 
