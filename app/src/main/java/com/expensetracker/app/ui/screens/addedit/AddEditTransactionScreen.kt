@@ -70,18 +70,23 @@ import com.expensetracker.app.data.local.SeedDefaults
 import com.expensetracker.app.data.local.entity.AccountEntity
 import com.expensetracker.app.data.local.entity.CategoryEntity
 import com.expensetracker.app.data.local.entity.CategoryType
+import com.expensetracker.app.data.local.entity.FxRateCacheEntity
 import com.expensetracker.app.data.local.entity.TagEntity
 import com.expensetracker.app.data.local.entity.TransactionType
 import com.expensetracker.app.data.local.entity.TransactionWithDetails
+import com.expensetracker.app.data.local.entity.TripEntity
 import com.expensetracker.app.data.repository.CategoryRepository
 import com.expensetracker.app.data.repository.SmartSuggestion
 import com.expensetracker.app.data.repository.SplitDraft
 import com.expensetracker.app.data.repository.TransactionRepository
 import com.expensetracker.app.domain.finance.MoneyFormatConfig
 import com.expensetracker.app.domain.finance.MoneyFormatter
+import com.expensetracker.app.domain.fx.FxConverter
 import com.expensetracker.app.ui.components.InlineCategoryDialog
 import com.expensetracker.app.ui.theme.CategoryVisuals
 import kotlinx.coroutines.launch
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -110,6 +115,9 @@ fun AddEditTransactionScreen(
     expenseSmartSuggestions: List<SmartSuggestion>,
     incomeSmartSuggestions: List<SmartSuggestion>,
     formatConfig: MoneyFormatConfig,
+    primaryCurrencyCode: String = "THB",
+    trips: List<TripEntity> = emptyList(),
+    fxRatesByPairKey: Map<String, FxRateCacheEntity> = emptyMap(),
     onBack: () -> Unit,
     onCreateCategory: (String, CategoryType, Long?, String, String, (Result<CategoryEntity>) -> Unit) -> Unit,
     onCreateTag: (String, (Result<TagEntity>) -> Unit) -> Unit,
@@ -131,6 +139,10 @@ fun AddEditTransactionScreen(
         splits: List<SplitDraft>,
         tagIds: List<Long>,
         transferFeeMinor: Long,
+        originalCurrencyCode: String?,
+        originalAmountMinor: Long?,
+        exchangeRate: Double?,
+        tripId: Long?,
         onResult: (Result<Long>) -> Unit,
     ) -> Unit,
     onDelete: (() -> Unit)? = null,
@@ -138,6 +150,7 @@ fun AddEditTransactionScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val zoneId = ZoneId.systemDefault()
+    val cleanPrimaryCode = primaryCurrencyCode.trim().uppercase().ifBlank { "THB" }
 
     val existingTx = editing?.transaction
     // 0 = Expense, 1 = Income (with Refund toggle), 2 = Transfer
@@ -161,6 +174,25 @@ fun AddEditTransactionScreen(
         mutableStateOf(existingTx?.let { MoneyFormatter.minorToEditableInput(it.amountMinor) } ?: "")
     }
     var transferFeeText by remember(editing) { mutableStateOf("") }
+
+    // Foreign-currency entry state
+    var selectedCurrency by remember(editing, cleanPrimaryCode) {
+        mutableStateOf(existingTx?.originalCurrencyCode?.uppercase() ?: cleanPrimaryCode)
+    }
+    var foreignAmountText by remember(editing) {
+        mutableStateOf(existingTx?.originalAmountMinor?.let { MoneyFormatter.minorToEditableInput(it) }.orEmpty())
+    }
+    var primaryPerForeignText by remember(editing) {
+        mutableStateOf(
+            existingTx?.exchangeRate
+                ?.let { FxConverter.storedRateToPrimaryPerForeign(it) }
+                ?.setScale(4, RoundingMode.HALF_UP)
+                ?.stripTrailingZeros()
+                ?.toPlainString()
+                .orEmpty(),
+        )
+    }
+    val isForeignCurrency = !isTransferTab && !selectedCurrency.equals(cleanPrimaryCode, ignoreCase = true)
 
     val activeAccounts = accounts.filter { !it.isArchived }
     var selectedAccountId by remember(editing, defaultAccountId) {
@@ -228,6 +260,20 @@ fun AddEditTransactionScreen(
     var includeTime by remember(editing) { mutableStateOf(existingTx?.hasTime ?: true) }
     var selectedTime by remember(editing) { mutableStateOf(initialZdt.toLocalTime()) }
 
+    val selectableTrips = remember(trips, existingTx?.tripId) {
+        trips.filter { it.isActive || it.id == existingTx?.tripId }
+    }
+    var selectedTripId by remember(editing, trips) {
+        val initialDay = initialZdt.toLocalDate().toEpochDay()
+        mutableStateOf(
+            if (existingTx != null) {
+                existingTx.tripId
+            } else {
+                trips.firstOrNull { it.isActive && initialDay in it.startEpochDay..it.endEpochDay }?.id
+            },
+        )
+    }
+
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
     var showNewCategoryDialog by remember { mutableStateOf<CategoryType?>(null) }
@@ -242,6 +288,15 @@ fun AddEditTransactionScreen(
         payeeText.isNotBlank() && it.contains(payeeText, ignoreCase = true) && !it.equals(payeeText, ignoreCase = true)
     }.take(5)
 
+    val syncPrimaryFromForeign: (String, String) -> Unit = { foreignStr, rateStr ->
+        val fMinor = MoneyFormatter.parseToMinorUnits(foreignStr)
+        val rBd = rateStr.trim().toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO }
+        if (fMinor != null && fMinor > 0L && rBd != null) {
+            val converted = FxConverter.convertForeignToPrimaryUsingDirectMultiplier(fMinor, rBd)
+            amountText = MoneyFormatter.minorToEditableInput(converted)
+        }
+    }
+
     val totalMinor = MoneyFormatter.parseToMinorUnits(amountText) ?: 0L
     val splitSumMinor = splitRows.sumOf { row ->
         val minor = MoneyFormatter.parseToMinorUnits(row.amountText) ?: 0L
@@ -250,9 +305,21 @@ fun AddEditTransactionScreen(
     val splitRemainingMinor = totalMinor - splitSumMinor
 
     val submit: () -> Unit = {
-        val parsedAmount = MoneyFormatter.parseToMinorUnits(amountText)
+        val foreignMinor = if (isForeignCurrency) MoneyFormatter.parseToMinorUnits(foreignAmountText) else null
+        val directRateBd = if (isForeignCurrency) primaryPerForeignText.trim().toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO } else null
+
+        val parsedAmount = if (isForeignCurrency && foreignMinor != null && foreignMinor > 0L && directRateBd != null) {
+            FxConverter.convertForeignToPrimaryUsingDirectMultiplier(foreignMinor, directRateBd)
+        } else {
+            MoneyFormatter.parseToMinorUnits(amountText)
+        }
         val parsedFee = MoneyFormatter.parseToMinorUnits(transferFeeText, allowZero = true) ?: 0L
-        if (parsedAmount == null || parsedAmount <= 0L) {
+
+        if (isForeignCurrency && (foreignMinor == null || foreignMinor <= 0L)) {
+            scope.launch { snackbarHostState.showSnackbar("Enter a valid $selectedCurrency amount greater than 0") }
+        } else if (isForeignCurrency && directRateBd == null) {
+            scope.launch { snackbarHostState.showSnackbar("Enter a positive exchange rate (1 $selectedCurrency = ? $cleanPrimaryCode)") }
+        } else if (parsedAmount == null || parsedAmount <= 0L) {
             scope.launch { snackbarHostState.showSnackbar("Enter a valid amount greater than 0") }
         } else if (isTransferTab && (selectedToAccountId == null || selectedToAccountId == selectedAccountId)) {
             scope.launch { snackbarHostState.showSnackbar("Select a different destination account") }
@@ -290,6 +357,14 @@ fun AddEditTransactionScreen(
                 selectedDate.atTime(12, 0).atZone(zoneId).toInstant().toEpochMilli()
             }
 
+            val savedOrigCur = if (isForeignCurrency) selectedCurrency.uppercase() else null
+            val savedOrigAmt = if (isForeignCurrency) foreignMinor else null
+            val savedRate = if (isForeignCurrency && directRateBd != null) {
+                FxConverter.primaryPerForeignToStoredRate(directRateBd)
+            } else {
+                null
+            }
+
             onSave(
                 existingTx?.id ?: 0L,
                 existingTx?.timestampMillis,
@@ -308,6 +383,10 @@ fun AddEditTransactionScreen(
                 splitDrafts,
                 selectedTagIds.toList(),
                 if (type == TransactionType.TRANSFER && existingTx == null) parsedFee else 0L,
+                savedOrigCur,
+                savedOrigAmt,
+                savedRate,
+                if (type == TransactionType.TRANSFER) null else selectedTripId,
             ) { result ->
                 result.fold(
                     onSuccess = { onBack() },
@@ -440,17 +519,129 @@ fun AddEditTransactionScreen(
                 }
             }
 
-            // Amount
-            OutlinedTextField(
-                value = amountText,
-                onValueChange = { amountText = MoneyFormatter.sanitizeDecimalInput(it) },
-                label = { Text("Amount (${formatConfig.currencySymbol})") },
-                prefix = { Text("${formatConfig.currencySymbol} ", fontWeight = FontWeight.Bold) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
+            // Currency selector (Primary + Foreign currencies for non-transfer transactions)
+            if (!isTransferTab) {
+                val activeTripCur = selectedTripId?.let { id ->
+                    selectableTrips.firstOrNull { it.id == id }?.currencyCode?.uppercase()
+                }
+                val currencyChips = remember(cleanPrimaryCode, activeTripCur, selectedCurrency) {
+                    buildList {
+                        add(cleanPrimaryCode)
+                        if (!activeTripCur.isNullOrBlank()) add(activeTripCur)
+                        if (selectedCurrency.isNotBlank()) add(selectedCurrency.uppercase())
+                        addAll(FxConverter.commonForeignCurrencies)
+                    }.distinct()
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    currencyChips.forEach { code ->
+                        FilterChip(
+                            selected = selectedCurrency.equals(code, ignoreCase = true),
+                            onClick = {
+                                selectedCurrency = code
+                                if (code.equals(cleanPrimaryCode, ignoreCase = true)) {
+                                    foreignAmountText = ""
+                                    primaryPerForeignText = ""
+                                } else {
+                                    val cached = fxRatesByPairKey[FxConverter.pairKey(cleanPrimaryCode, code)]?.rate
+                                    val prefilled = cached
+                                        ?.let { FxConverter.storedRateToPrimaryPerForeign(it) }
+                                        ?.setScale(4, RoundingMode.HALF_UP)
+                                        ?.stripTrailingZeros()
+                                        ?.toPlainString()
+                                        .orEmpty()
+                                    primaryPerForeignText = prefilled
+                                    if (foreignAmountText.isNotBlank() && prefilled.isNotBlank()) {
+                                        syncPrimaryFromForeign(foreignAmountText, prefilled)
+                                    }
+                                }
+                            },
+                            label = { Text(code) },
+                        )
+                    }
+                }
+            }
+
+            if (isForeignCurrency) {
+                val foreignSym = FxConverter.currencySymbolFor(selectedCurrency)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = foreignAmountText,
+                            onValueChange = { raw ->
+                                val cleaned = MoneyFormatter.sanitizeDecimalInput(raw)
+                                foreignAmountText = cleaned
+                                syncPrimaryFromForeign(cleaned, primaryPerForeignText)
+                            },
+                            label = { Text("Foreign Amount ($selectedCurrency)") },
+                            prefix = { Text("$foreignSym ", fontWeight = FontWeight.Bold) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = primaryPerForeignText,
+                            onValueChange = { raw ->
+                                val filtered = raw.filter { it.isDigit() || it == '.' }
+                                if (filtered.count { it == '.' } <= 1) {
+                                    primaryPerForeignText = filtered
+                                    syncPrimaryFromForeign(foreignAmountText, filtered)
+                                }
+                            },
+                            label = { Text("Rate: 1 $selectedCurrency = ? $cleanPrimaryCode") },
+                            placeholder = { Text("e.g., 35.00") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        val fMinor = MoneyFormatter.parseToMinorUnits(foreignAmountText)
+                        val rBd = primaryPerForeignText.trim().toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO }
+                        if (fMinor != null && fMinor > 0L && rBd != null) {
+                            val converted = FxConverter.convertForeignToPrimaryUsingDirectMultiplier(fMinor, rBd)
+                            val fStr = MoneyFormatter.format(
+                                fMinor,
+                                formatConfig.copy(currencySymbol = foreignSym),
+                                forceVisible = true,
+                            )
+                            val pStr = MoneyFormatter.format(converted, formatConfig, forceVisible = true)
+                            Text(
+                                text = "Converted: $fStr ≈ $pStr (stored in $cleanPrimaryCode)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        } else {
+                            Text(
+                                text = "Enter $selectedCurrency amount and rate (or refresh FX rates in Settings).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Primary Amount
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = MoneyFormatter.sanitizeDecimalInput(it) },
+                    label = { Text("Amount (${formatConfig.currencySymbol})") },
+                    prefix = { Text("${formatConfig.currencySymbol} ", fontWeight = FontWeight.Bold) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
 
             // Account / From Account selector
             Text(
@@ -757,6 +948,35 @@ fun AddEditTransactionScreen(
                     label = { Text("+ Tag") },
                     leadingIcon = { Icon(painterResource(R.drawable.ic_tag), contentDescription = null, modifier = Modifier.size(14.dp)) },
                 )
+            }
+
+            // Optional Trip tagger
+            if (!isTransferTab && selectableTrips.isNotEmpty()) {
+                Text("Trip (optional)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = selectedTripId == null,
+                        onClick = { selectedTripId = null },
+                        label = { Text("None") },
+                    )
+                    selectableTrips.forEach { trip ->
+                        FilterChip(
+                            selected = selectedTripId == trip.id,
+                            onClick = { selectedTripId = if (selectedTripId == trip.id) null else trip.id },
+                            label = { Text("${trip.name} (${trip.currencyCode})") },
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_cat_travel),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            },
+                        )
+                    }
+                }
             }
 
             // Date & optional Time

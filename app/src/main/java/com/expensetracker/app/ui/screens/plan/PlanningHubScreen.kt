@@ -47,6 +47,7 @@ fun PlanningHubScreen(
     onOpenSavingsGoals: () -> Unit,
     onOpenLoans: () -> Unit,
     onOpenAccountsAndPots: () -> Unit,
+    onOpenTrips: () -> Unit,
 ) {
     val activeBudgets = uiState.budgetStatuses.filter { !it.budget.isArchived }
     val over80Count = activeBudgets.count { it.percentUsed >= 80 }
@@ -57,6 +58,8 @@ fun PlanningHubScreen(
     val totalGoalTarget = activeGoals.sumOf { it.goal.targetMinor }
     val pots = uiState.accountsWithBalances.filter { it.account.isPot && !it.account.isArchived }
     val totalPotBalance = pots.sumOf { it.currentBalanceMinor }
+    val activeTrips = uiState.tripSummaries.filter { it.trip.isActive }
+    val totalActiveTripSpend = activeTrips.sumOf { it.primaryNetSpendMinor }
 
     val activeLoans = uiState.loanSummaries.filter { !it.loanWithPayments.loan.isClosed }
     val lentRemaining = activeLoans
@@ -147,6 +150,25 @@ fun PlanningHubScreen(
                     subtitle = "Owed to me ${MoneyFormatter.format(lentRemaining, uiState.formatConfig)} · I owe ${MoneyFormatter.format(owedRemaining, uiState.formatConfig)}",
                     metric = "${activeLoans.size} open",
                     onClick = onOpenLoans,
+                )
+            }
+
+            item(key = "trips") {
+                PlanToolCard(
+                    iconRes = R.drawable.ic_cat_travel,
+                    accent = Color(0xFF0891B2),
+                    title = "Trips & Travel",
+                    subtitle = if (uiState.tripSummaries.isEmpty()) {
+                        "Track multi-currency trip budgets & tagged expenses"
+                    } else {
+                        "${activeTrips.size} active · ${uiState.tripSummaries.size} total trip(s)"
+                    },
+                    metric = if (activeTrips.isNotEmpty()) {
+                        MoneyFormatter.format(totalActiveTripSpend, uiState.formatConfig)
+                    } else {
+                        "Dual-currency totals"
+                    },
+                    onClick = onOpenTrips,
                 )
             }
         }

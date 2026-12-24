@@ -156,6 +156,7 @@ private class InMemoryRecurringRuleDao : RecurringRuleDao {
         val idx = items.indexOfFirst { it.id == rule.id }
         if (idx >= 0) items[idx] = rule
     }
+    override suspend fun renamePayee(oldPayee: String, newPayee: String) = Unit
     override suspend fun deleteById(id: Long) { items.removeAll { it.id == id } }
     override suspend fun deleteAll() { items.clear() }
 }
@@ -189,6 +190,8 @@ private class MinimalTxDao : TransactionDao {
     override suspend fun reassignRefundCategoryOnTransactions(oldCategoryId: Long, newCategoryId: Long) = Unit
     override suspend fun reassignParentCategoryOnSplits(oldCategoryId: Long, newCategoryId: Long) = Unit
     override suspend fun clearSubCategoryOnSplits(oldSubCategoryId: Long) = Unit
+    override suspend fun renamePayee(oldPayee: String, newPayee: String) = Unit
+    override suspend fun clearTripOnTransactions(tripId: Long) = Unit
     override suspend fun deleteAllTagCrossRefs() = Unit
     override suspend fun deleteAllSplits() = Unit
     override suspend fun deleteAllTransactions() { txs.clear() }

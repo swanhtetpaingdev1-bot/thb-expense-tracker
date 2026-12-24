@@ -151,6 +151,10 @@ class TransactionRepository(
         transferFeeMinor: Long = 0L,
         fromAccountName: String? = null,
         toAccountName: String? = null,
+        originalCurrencyCode: String? = null,
+        originalAmountMinor: Long? = null,
+        exchangeRate: Double? = null,
+        tripId: Long? = null,
     ): Result<Long> {
         val result = runCatching {
             require(amountMinor > 0L) { "Amount must be greater than zero" }
@@ -181,6 +185,7 @@ class TransactionRepository(
                 }
             }
 
+            val cleanOrigCur = originalCurrencyCode?.trim()?.uppercase()?.takeIf { it.isNotEmpty() && !it.equals(currencyCode, ignoreCase = true) }
             val txEntity = TransactionEntity(
                 id = existingId,
                 type = type,
@@ -199,6 +204,10 @@ class TransactionRepository(
                 timestampMillis = timestampMillis,
                 hasTime = hasTime,
                 currencyCode = currencyCode,
+                originalCurrencyCode = cleanOrigCur,
+                originalAmountMinor = if (cleanOrigCur != null) originalAmountMinor else null,
+                exchangeRate = if (cleanOrigCur != null) exchangeRate else null,
+                tripId = tripId,
                 isSplit = isSplit && type == TransactionType.EXPENSE,
             )
 

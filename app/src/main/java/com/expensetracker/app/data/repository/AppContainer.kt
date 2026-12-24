@@ -73,6 +73,22 @@ class AppContainer private constructor(context: Context) {
         onWidgetRefresh = refreshWidgets,
     )
 
+    val fxRateRepository: FxRateRepository = FxRateRepository(
+        fxRateDao = database.fxRateDao(),
+    )
+
+    val tripRepository: TripRepository = TripRepository(
+        tripDao = database.tripDao(),
+        transactionDao = database.transactionDao(),
+        runInTransaction = runInDbTransaction,
+    )
+
+    val payeeRepository: PayeeRepository = PayeeRepository(
+        transactionDao = database.transactionDao(),
+        recurringRuleDao = database.recurringRuleDao(),
+        runInTransaction = runInDbTransaction,
+    )
+
     val transactionRepository: TransactionRepository = TransactionRepository(
         transactionDao = database.transactionDao(),
         tagDao = database.tagDao(),

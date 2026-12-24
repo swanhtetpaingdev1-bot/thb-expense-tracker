@@ -76,6 +76,7 @@ import com.expensetracker.app.data.repository.BackupRepository
 import com.expensetracker.app.data.repository.BackupRestoreStats
 import com.expensetracker.app.data.repository.CsvColumnMapping
 import com.expensetracker.app.data.repository.CsvPreview
+import com.expensetracker.app.domain.export.PdfReportExporter
 import com.expensetracker.app.ui.AppUiState
 import com.expensetracker.app.ui.theme.paletteColorScheme
 import kotlinx.coroutines.launch
@@ -96,6 +97,8 @@ fun SettingsScreen(
     uiState: AppUiState,
     onOpenManageCategories: () -> Unit,
     onOpenManageAccounts: () -> Unit,
+    onOpenManagePayees: () -> Unit,
+    onOpenFxRates: () -> Unit,
     onSetHomeLayoutMode: (HomeLayoutMode) -> Unit,
     onSetCarryOverBalance: (Boolean) -> Unit,
     onSetCurrency: (String, String) -> Unit,
@@ -111,6 +114,7 @@ fun SettingsScreen(
     onShareCsv: ((Result<Intent>) -> Unit) -> Unit,
     onLoadCsvPreview: (Uri, (Result<CsvPreview>) -> Unit) -> Unit,
     onImportMappedCsv: (CsvPreview, CsvColumnMapping, (Result<Int>) -> Unit) -> Unit,
+    onExportPdfReport: (Uri, (Result<Int>) -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -163,6 +167,17 @@ fun SettingsScreen(
             onExportCsv(uri) { result ->
                 result.onSuccess { count -> showMessage("Exported $count transactions to CSV") }
                     .onFailure { showMessage(it.message ?: "CSV export failed") }
+            }
+        }
+    }
+
+    val exportPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf"),
+    ) { uri ->
+        if (uri != null) {
+            onExportPdfReport(uri) { result ->
+                result.onSuccess { count -> showMessage("Exported A4 PDF report ($count transactions)") }
+                    .onFailure { showMessage(it.message ?: "PDF export failed") }
             }
         }
     }
@@ -220,6 +235,13 @@ fun SettingsScreen(
                         subtitle = "$activeAccountsCount active accounts · Set opening balances",
                         onClick = onOpenManageAccounts,
                     )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    SettingsActionRow(
+                        iconRes = R.drawable.ic_store,
+                        title = "Manage Payees & Stores",
+                        subtitle = "${uiState.payeeSummaries.size} store(s) · Rename, merge duplicates & price history",
+                        onClick = onOpenManagePayees,
+                    )
                 }
             }
 
@@ -250,7 +272,7 @@ fun SettingsScreen(
 
             // Appearance section
             item(key = "appearance") {
-                SettingsSectionCard(title = "Appearance") {
+                SettingsSectionCard(title = "Appearance & Currency") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -271,6 +293,14 @@ fun SettingsScreen(
                             Text("Change")
                         }
                     }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    SettingsActionRow(
+                        iconRes = R.drawable.ic_fx,
+                        title = "Secondary Currency & FX Rates",
+                        subtitle = "Secondary: ${prefs.secondaryCurrencyCode ?: "Off"} · ${uiState.fxRates.size} cached rate(s)",
+                        onClick = onOpenFxRates,
+                    )
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                     Text("Decimal Places", style = MaterialTheme.typography.labelLarge)
@@ -469,20 +499,39 @@ fun SettingsScreen(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    OutlinedButton(
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            importCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*"))
-                        },
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("Import CSV with Column Mapping")
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                exportPdfLauncher.launch(PdfReportExporter.defaultPdfFileName())
+                            },
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_pdf),
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Export PDF")
+                        }
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                importCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*"))
+                            },
+                        ) {
+                            Text("Import CSV")
+                        }
                     }
                 }
             }
 
             item(key = "about") {
                 Text(
-                    text = "100% offline local-first finance tracker · Zero cloud sync",
+                    text = "Local-first finance tracker · Zero cloud sync (optional daily FX rate fetch)",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),

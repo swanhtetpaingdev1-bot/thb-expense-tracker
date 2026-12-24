@@ -79,6 +79,7 @@ data class UserPreferences(
     val dailyReminderHour: Int = 21,
     val dailyReminderMinute: Int = 0,
     val moneyPlan: MoneyPlanPrefs = MoneyPlanPrefs(),
+    val secondaryCurrencyCode: String? = null,
 )
 
 private val Context.userSettingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "user_settings")
@@ -107,6 +108,7 @@ class UserPreferencesRepository(private val context: Context) {
         val PLAN_CATEGORY_BUCKETS_JSON = stringPreferencesKey("plan_category_buckets_json")
         val PLAN_SAFE_TO_SPEND_ENABLED = booleanPreferencesKey("plan_safe_to_spend_enabled")
         val LAST_RECURRING_NOTIF_DAY = longPreferencesKey("last_recurring_notif_day")
+        val SECONDARY_CURRENCY_CODE = stringPreferencesKey("secondary_currency_code")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.userSettingsDataStore.data.map { prefs ->
@@ -134,6 +136,7 @@ class UserPreferencesRepository(private val context: Context) {
                 categoryBucketMap = bucketMap,
                 safeToSpendEnabled = prefs[Keys.PLAN_SAFE_TO_SPEND_ENABLED] ?: true,
             ),
+            secondaryCurrencyCode = prefs[Keys.SECONDARY_CURRENCY_CODE]?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -223,6 +226,17 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setLastRecurringNotifEpochDay(epochDay: Long) {
         context.userSettingsDataStore.edit { it[Keys.LAST_RECURRING_NOTIF_DAY] = epochDay }
+    }
+
+    suspend fun setSecondaryCurrencyCode(code: String?) {
+        val clean = code?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+        context.userSettingsDataStore.edit { prefs ->
+            if (clean == null) {
+                prefs.remove(Keys.SECONDARY_CURRENCY_CODE)
+            } else {
+                prefs[Keys.SECONDARY_CURRENCY_CODE] = clean
+            }
+        }
     }
 
     private fun decodeBucketMap(raw: String?): Map<Long, MoneyBucket> {

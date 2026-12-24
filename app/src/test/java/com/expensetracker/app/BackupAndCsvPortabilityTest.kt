@@ -474,6 +474,8 @@ private class RecordingTransactionDao(private val trace: MutableList<String>) : 
     override suspend fun reassignRefundCategoryOnTransactions(oldCategoryId: Long, newCategoryId: Long) = Unit
     override suspend fun reassignParentCategoryOnSplits(oldCategoryId: Long, newCategoryId: Long) = Unit
     override suspend fun clearSubCategoryOnSplits(oldSubCategoryId: Long) = Unit
+    override suspend fun renamePayee(oldPayee: String, newPayee: String) = Unit
+    override suspend fun clearTripOnTransactions(tripId: Long) = Unit
     override suspend fun deleteAllTagCrossRefs() {
         trace.add("DEL_CROSS_REFS")
         crossRefItems.clear()
@@ -530,6 +532,7 @@ private class RecordingRecurringRuleDao(private val trace: MutableList<String>) 
     override suspend fun insert(rule: RecurringRuleEntity): Long { items.add(rule); return rule.id }
     override suspend fun insertAllReplace(rules: List<RecurringRuleEntity>) { trace.add("INS_RECURRING"); items.addAll(rules) }
     override suspend fun update(rule: RecurringRuleEntity) = Unit
+    override suspend fun renamePayee(oldPayee: String, newPayee: String) = Unit
     override suspend fun deleteById(id: Long) { items.removeAll { it.id == id } }
     override suspend fun deleteAll() { trace.add("DEL_RECURRING"); items.clear() }
 }
@@ -591,5 +594,6 @@ private class RecordingFxRateDao(private val trace: MutableList<String>) : FxRat
     override suspend fun getByPairKey(pairKey: String): FxRateCacheEntity? = items.firstOrNull { it.pairKey == pairKey }
     override suspend fun upsert(rate: FxRateCacheEntity) { items.removeAll { it.pairKey == rate.pairKey }; items.add(rate) }
     override suspend fun insertAllReplace(rates: List<FxRateCacheEntity>) { trace.add("INS_FX"); items.addAll(rates) }
+    override suspend fun deleteByPairKey(pairKey: String) { items.removeAll { it.pairKey == pairKey } }
     override suspend fun deleteAll() { trace.add("DEL_FX"); items.clear() }
 }

@@ -41,6 +41,7 @@ import com.expensetracker.app.data.local.entity.TransactionWithDetails
 import com.expensetracker.app.domain.finance.MoneyFormatConfig
 import com.expensetracker.app.domain.finance.MoneyFormatter
 import com.expensetracker.app.domain.finance.PeriodWindowCalculator
+import com.expensetracker.app.domain.fx.FxConverter
 import com.expensetracker.app.ui.theme.CategoryVisuals
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -51,6 +52,8 @@ fun SwipeableTransactionRow(
     accountsById: Map<Long, AccountEntity>,
     formatConfig: MoneyFormatConfig,
     showTransactionTime: Boolean,
+    secondaryCurrencyCode: String? = null,
+    secondaryCurrencyRate: Double? = null,
     onClick: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -92,6 +95,8 @@ fun SwipeableTransactionRow(
             accountsById = accountsById,
             formatConfig = formatConfig,
             showTransactionTime = showTransactionTime,
+            secondaryCurrencyCode = secondaryCurrencyCode,
+            secondaryCurrencyRate = secondaryCurrencyRate,
             onClick = onClick,
         )
     }
@@ -104,6 +109,8 @@ fun TransactionRowCard(
     accountsById: Map<Long, AccountEntity>,
     formatConfig: MoneyFormatConfig,
     showTransactionTime: Boolean,
+    secondaryCurrencyCode: String? = null,
+    secondaryCurrencyRate: Double? = null,
     onClick: () -> Unit,
 ) {
     val tx = detail.transaction
@@ -237,6 +244,30 @@ fun TransactionRowCard(
                     color = amountColor,
                     maxLines = 1,
                 )
+                val origCode = tx.originalCurrencyCode
+                val origMinor = tx.originalAmountMinor
+                if (!origCode.isNullOrBlank() && origMinor != null) {
+                    val origConfig = formatConfig.copy(currencySymbol = FxConverter.currencySymbolFor(origCode))
+                    Text(
+                        text = MoneyFormatter.format(origMinor, origConfig),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                } else if (!secondaryCurrencyCode.isNullOrBlank() && secondaryCurrencyRate != null && secondaryCurrencyRate > 0.0) {
+                    Text(
+                        text = FxConverter.formatSecondaryEquivalent(
+                            primaryAmountMinor = tx.amountMinor,
+                            secondaryCurrencyCode = secondaryCurrencyCode,
+                            storedBaseToQuoteRate = secondaryCurrencyRate,
+                            decimalMode = formatConfig.decimalMode,
+                            hideBalances = formatConfig.hideBalances,
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
                 if (tx.type == TransactionType.REFUND) {
                     Text(
                         text = "Refund",

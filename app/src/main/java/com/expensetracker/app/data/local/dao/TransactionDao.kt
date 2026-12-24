@@ -120,6 +120,15 @@ interface TransactionDao {
     @Query("UPDATE transaction_splits SET subCategoryId = NULL WHERE subCategoryId = :oldSubCategoryId")
     suspend fun clearSubCategoryOnSplits(oldSubCategoryId: Long)
 
+    @Query("UPDATE transactions SET payeeName = :newPayee WHERE LOWER(TRIM(payeeName)) = LOWER(TRIM(:oldPayee))")
+    suspend fun renamePayee(
+        oldPayee: String,
+        newPayee: String,
+    )
+
+    @Query("UPDATE transactions SET tripId = NULL WHERE tripId = :tripId")
+    suspend fun clearTripOnTransactions(tripId: Long)
+
     @Query("DELETE FROM transaction_tag_cross_ref")
     suspend fun deleteAllTagCrossRefs()
 

@@ -11,8 +11,10 @@ import com.expensetracker.app.data.local.entity.BudgetEntity
 import com.expensetracker.app.data.local.entity.BudgetPeriodType
 import com.expensetracker.app.data.local.entity.CategoryEntity
 import com.expensetracker.app.data.local.entity.CategoryType
+import com.expensetracker.app.data.local.entity.FxRateCacheEntity
 import com.expensetracker.app.data.local.entity.LoanEntity
 import com.expensetracker.app.data.local.entity.LoanKind
+import com.expensetracker.app.data.local.entity.LoanWithPayments
 import com.expensetracker.app.data.local.entity.MoneyBucket
 import com.expensetracker.app.data.local.entity.RecurringFrequency
 import com.expensetracker.app.data.local.entity.RecurringRuleEntity
@@ -21,6 +23,7 @@ import com.expensetracker.app.data.local.entity.SavingsGoalWithContributions
 import com.expensetracker.app.data.local.entity.TagEntity
 import com.expensetracker.app.data.local.entity.TransactionType
 import com.expensetracker.app.data.local.entity.TransactionWithDetails
+import com.expensetracker.app.data.local.entity.TripEntity
 import com.expensetracker.app.data.local.preferences.DecimalMode
 import com.expensetracker.app.data.local.preferences.HomeLayoutMode
 import com.expensetracker.app.data.local.preferences.TextSizeScale
@@ -35,23 +38,32 @@ import com.expensetracker.app.data.repository.CsvPreview
 import com.expensetracker.app.data.repository.SmartSuggestion
 import com.expensetracker.app.data.repository.SplitDraft
 import com.expensetracker.app.data.repository.StreakSummary
+import com.expensetracker.app.domain.export.PdfReportExporter
 import com.expensetracker.app.domain.finance.BudgetCalculator
 import com.expensetracker.app.domain.finance.BudgetStatus
 import com.expensetracker.app.domain.finance.CashFlowSummary
 import com.expensetracker.app.domain.finance.CategoryBreakdownRow
+import com.expensetracker.app.domain.finance.InsightsCalculator
 import com.expensetracker.app.domain.finance.LoanCalculator
 import com.expensetracker.app.domain.finance.LoanSummary
 import com.expensetracker.app.domain.finance.MoneyFormatConfig
 import com.expensetracker.app.domain.finance.MoneyPlanSummary
 import com.expensetracker.app.domain.finance.MonthProjection
 import com.expensetracker.app.domain.finance.MonthProjectionCalculator
+import com.expensetracker.app.domain.finance.PayeeStatsCalculator
+import com.expensetracker.app.domain.finance.PayeeSummary
 import com.expensetracker.app.domain.finance.PeriodReport
 import com.expensetracker.app.domain.finance.PeriodType
 import com.expensetracker.app.domain.finance.PeriodWindow
 import com.expensetracker.app.domain.finance.PeriodWindowCalculator
 import com.expensetracker.app.domain.finance.RecurringScheduleCalculator
+import com.expensetracker.app.domain.finance.RepeatChargeCandidate
 import com.expensetracker.app.domain.finance.ReportCalculator
+import com.expensetracker.app.domain.finance.ReportsInsights
 import com.expensetracker.app.domain.finance.SubscriptionSummary
+import com.expensetracker.app.domain.finance.TripSummary
+import com.expensetracker.app.domain.finance.TripSummaryCalculator
+import com.expensetracker.app.domain.fx.FxConverter
 import com.expensetracker.app.domain.reminder.DailyReminderScheduler
 import com.expensetracker.app.widget.WidgetUpdater
 import kotlinx.coroutines.Dispatchers
@@ -62,6 +74,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.math.BigDecimal
 import java.time.Clock
 import java.time.LocalDate
 import java.time.YearMonth
@@ -94,6 +107,7 @@ data class AppUiState(
     val homeTransactions: List<TransactionWithDetails> = emptyList(),
     val homeMonthProjection: MonthProjection? = null,
     val reportWindow: PeriodWindow = PeriodWindowCalculator.compute(PeriodType.MONTH, 0),
+    val reportTransactions: List<TransactionWithDetails> = emptyList(),
     val periodReport: PeriodReport = PeriodReport(CashFlowSummary(), emptyList(), null),
     // Phase 2A planning state
     val budgetStatuses: List<BudgetStatus> = emptyList(),
@@ -102,6 +116,13 @@ data class AppUiState(
     val subscriptionSummary: SubscriptionSummary = SubscriptionSummary(0, 0L, 0L),
     val savingsGoals: List<SavingsGoalWithContributions> = emptyList(),
     val loanSummaries: List<LoanSummary> = emptyList(),
+    // Phase 2B FX, Trips, Payees & Insights state
+    val fxRates: List<FxRateCacheEntity> = emptyList(),
+    val fxRatesByPairKey: Map<String, FxRateCacheEntity> = emptyMap(),
+    val secondaryCurrencyRate: Double? = null,
+    val tripSummaries: List<TripSummary> = emptyList(),
+    val payeeSummaries: List<PayeeSummary> = emptyList(),
+    val reportInsights: ReportsInsights = ReportsInsights(),
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -117,6 +138,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val logged = container.recurringRepository.processDueAutoLogRules()
             if (logged > 0) {
                 container.checkAndNotifyBudgetAlerts()
+            }
+            val prefs = container.preferencesRepository.current()
+            if (!prefs.secondaryCurrencyCode.isNullOrBlank()) {
+                container.fxRateRepository.refreshIfStale(prefs.currencyCode)
             }
         }
     }
@@ -140,7 +165,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val budgets: List<BudgetEntity>,
         val recurringRules: List<RecurringRuleEntity>,
         val goals: List<SavingsGoalWithContributions>,
-        val loans: List<com.expensetracker.app.data.local.entity.LoanWithPayments>,
+        val loans: List<LoanWithPayments>,
+    )
+
+    private data class TravelFxData(
+        val trips: List<TripEntity>,
+        val fxRates: List<FxRateCacheEntity>,
     )
 
     private val coreFlow = combine(
@@ -171,6 +201,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         PlanData(budgets, rules, goals, loans)
     }
 
+    private val travelFxFlow = combine(
+        container.tripRepository.observeTrips(),
+        container.fxRateRepository.observeRates(),
+    ) { trips, fx ->
+        TravelFxData(trips, fx)
+    }
+
     private val periodFlow = combine(activeDate, homeParams, reportParams) { date, hParams, rParams ->
         Triple(date, hParams, rParams)
     }
@@ -179,8 +216,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         coreFlow,
         auxFlow,
         planFlow,
+        travelFxFlow,
         periodFlow,
-    ) { core, aux, plan, (today, hParams, rParams) ->
+    ) { core, aux, plan, travelFx, (today, hParams, rParams) ->
         val zoneId = ZoneId.systemDefault()
         val fixedClock = Clock.fixed(today.atStartOfDay(zoneId).toInstant(), zoneId)
 
@@ -270,6 +308,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val subscriptionSummary = RecurringScheduleCalculator.summarizeSubscriptions(plan.recurringRules)
         val loanSummaries = plan.loans.map { LoanCalculator.evaluate(it, today) }
 
+        val ratesByKey = travelFx.fxRates.associateBy { it.pairKey }
+        val secondaryRate = core.prefs.secondaryCurrencyCode?.let { sec ->
+            ratesByKey[FxConverter.pairKey(core.prefs.currencyCode, sec)]?.rate
+        }
+        val tripSummaries = travelFx.trips.map { trip ->
+            TripSummaryCalculator.summarize(
+                trip = trip,
+                allTransactions = core.transactions,
+                primaryCurrencyCode = core.prefs.currencyCode,
+                ratesByPairKey = ratesByKey,
+            )
+        }
+        val payeeSummaries = PayeeStatsCalculator.buildSummaries(core.transactions)
+        val reportInsights = InsightsCalculator.compute(
+            allTransactions = core.transactions,
+            currentPeriodTransactions = reportTx,
+            previousPeriodTransactions = prevReportTx,
+            budgetStatuses = budgetStatuses,
+            existingRecurringRules = plan.recurringRules,
+            categoriesById = categoriesById,
+            today = today,
+            zoneId = zoneId,
+        )
+
         val fmtConfig = MoneyFormatConfig(
             currencySymbol = core.prefs.currencySymbol,
             decimalMode = core.prefs.decimalMode,
@@ -296,6 +358,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             homeTransactions = homeTx,
             homeMonthProjection = monthProjection,
             reportWindow = reportWin,
+            reportTransactions = reportTx,
             periodReport = report,
             budgetStatuses = budgetStatuses,
             moneyPlanSummary = moneyPlanSummary,
@@ -303,6 +366,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             subscriptionSummary = subscriptionSummary,
             savingsGoals = plan.goals,
             loanSummaries = loanSummaries,
+            fxRates = travelFx.fxRates,
+            fxRatesByPairKey = ratesByKey,
+            secondaryCurrencyRate = secondaryRate,
+            tripSummaries = tripSummaries,
+            payeeSummaries = payeeSummaries,
+            reportInsights = reportInsights,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -373,6 +442,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         splits: List<SplitDraft>,
         tagIds: List<Long>,
         transferFeeMinor: Long = 0L,
+        originalCurrencyCode: String? = null,
+        originalAmountMinor: Long? = null,
+        exchangeRate: Double? = null,
+        tripId: Long? = null,
         onResult: (Result<Long>) -> Unit,
     ) {
         viewModelScope.launch {
@@ -399,6 +472,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 transferFeeMinor = transferFeeMinor,
                 fromAccountName = accountsById[accountId]?.name,
                 toAccountName = toAccountId?.let { accountsById[it]?.name },
+                originalCurrencyCode = originalCurrencyCode,
+                originalAmountMinor = originalAmountMinor,
+                exchangeRate = exchangeRate,
+                tripId = tripId,
             )
             onResult(result)
         }
@@ -484,7 +561,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { onResult(container.accountRepository.setArchived(id, archived)) }
     }
 
-    // --- Phase 2A Actions: Budgets, Money Plan, Recurring, Goals, Loans ---
+    // --- Phase 2A Actions ---
 
     fun saveBudget(
         existingId: Long = 0L,
@@ -577,6 +654,39 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
             if (res.isSuccess) container.checkAndNotifyBudgetAlerts()
             onResult(res)
+        }
+    }
+
+    fun createRuleFromRepeatCharge(
+        candidate: RepeatChargeCandidate,
+        onResult: (Result<RecurringRuleEntity>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val prefs = container.preferencesRepository.current()
+            val nextDue = RecurringScheduleCalculator.nextOccurrence(
+                date = LocalDate.now(),
+                frequency = candidate.suggestedFrequency,
+                intervalCount = 1,
+            ).toEpochDay()
+            onResult(
+                container.recurringRepository.saveRule(
+                    type = TransactionType.EXPENSE,
+                    amountMinor = candidate.typicalAmountMinor,
+                    accountId = candidate.accountId,
+                    categoryId = candidate.categoryId,
+                    subCategoryId = null,
+                    payeeName = candidate.payeeName,
+                    note = "Detected repeat charge",
+                    frequency = candidate.suggestedFrequency,
+                    intervalCount = 1,
+                    nextDueEpochDay = nextDue,
+                    isSubscription = true,
+                    reminderDaysBefore = 1,
+                    isPaused = false,
+                    autoLog = false,
+                    currencyCode = prefs.currencyCode,
+                ),
+            )
         }
     }
 
@@ -677,16 +787,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             val prefs = container.preferencesRepository.current()
-            val res = container.loanRepository.recordPayment(
-                loanId = loanId,
-                amountMinor = amountMinor,
-                principalPortionMinor = principalPortionMinor,
-                interestPortionMinor = interestPortionMinor,
-                accountIdForTransaction = accountIdForTransaction,
-                currencyCode = prefs.currencyCode,
-                note = note,
+            onResult(
+                container.loanRepository.recordPayment(
+                    loanId = loanId,
+                    amountMinor = amountMinor,
+                    principalPortionMinor = principalPortionMinor,
+                    interestPortionMinor = interestPortionMinor,
+                    accountIdForTransaction = accountIdForTransaction,
+                    currencyCode = prefs.currencyCode,
+                    note = note,
+                ),
             )
-            onResult(res)
         }
     }
 
@@ -696,6 +807,108 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteLoan(loanId: Long) {
         viewModelScope.launch { container.loanRepository.deleteLoan(loanId) }
+    }
+
+    // --- Phase 2B Actions: FX, Trips, Payees, PDF Export ---
+
+    fun setSecondaryCurrencyCode(code: String?) {
+        viewModelScope.launch {
+            container.preferencesRepository.setSecondaryCurrencyCode(code)
+            if (!code.isNullOrBlank()) {
+                val prefs = container.preferencesRepository.current()
+                container.fxRateRepository.refreshIfStale(prefs.currencyCode)
+            }
+        }
+    }
+
+    fun refreshFxRates(onResult: (Result<Int>) -> Unit) {
+        viewModelScope.launch {
+            val prefs = container.preferencesRepository.current()
+            onResult(container.fxRateRepository.refreshRates(prefs.currencyCode))
+        }
+    }
+
+    fun saveManualFxRate(quoteCurrency: String, primaryPerOneForeign: BigDecimal, onResult: (Result<FxRateCacheEntity>) -> Unit) {
+        viewModelScope.launch {
+            val prefs = container.preferencesRepository.current()
+            onResult(container.fxRateRepository.saveManualRate(prefs.currencyCode, quoteCurrency, primaryPerOneForeign))
+        }
+    }
+
+    fun deleteManualFxOverride(pairKey: String, onResult: (Result<Unit>) -> Unit) {
+        viewModelScope.launch { onResult(container.fxRateRepository.deleteManualOverride(pairKey)) }
+    }
+
+    fun saveTrip(
+        existingId: Long = 0L,
+        name: String,
+        currencyCode: String,
+        startEpochDay: Long,
+        endEpochDay: Long,
+        budgetMinor: Long?,
+        isActive: Boolean,
+        note: String?,
+        onResult: (Result<TripEntity>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            onResult(
+                container.tripRepository.saveTrip(
+                    existingId = existingId,
+                    name = name,
+                    currencyCode = currencyCode,
+                    startEpochDay = startEpochDay,
+                    endEpochDay = endEpochDay,
+                    budgetMinor = budgetMinor,
+                    isActive = isActive,
+                    note = note,
+                ),
+            )
+        }
+    }
+
+    fun toggleTripActive(trip: TripEntity, active: Boolean) {
+        viewModelScope.launch { container.tripRepository.setActive(trip, active) }
+    }
+
+    fun deleteTrip(tripId: Long) {
+        viewModelScope.launch { container.tripRepository.deleteTrip(tripId) }
+    }
+
+    fun renamePayee(oldName: String, newName: String, onResult: (Result<Unit>) -> Unit) {
+        viewModelScope.launch { onResult(container.payeeRepository.renamePayee(oldName, newName)) }
+    }
+
+    fun mergePayees(sourceNames: List<String>, targetName: String, onResult: (Result<Int>) -> Unit) {
+        viewModelScope.launch { onResult(container.payeeRepository.mergePayees(sourceNames, targetName)) }
+    }
+
+    fun exportPdfReportToUri(
+        uri: Uri,
+        useCurrentReportPeriod: Boolean = true,
+        onResult: (Result<Int>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val snap = uiState.value
+            val label = if (useCurrentReportPeriod) snap.reportWindow.label else "All Time"
+            val txs = if (useCurrentReportPeriod) snap.reportTransactions else snap.allTransactions
+            val report = if (useCurrentReportPeriod) {
+                snap.periodReport
+            } else {
+                ReportCalculator.buildReport(snap.allTransactions, null, snap.categoriesById)
+            }
+            onResult(
+                PdfReportExporter.exportToUri(
+                    context = getApplication(),
+                    uri = uri,
+                    periodLabel = label,
+                    report = report,
+                    transactions = txs,
+                    accountsById = snap.accountsById,
+                    categoriesById = snap.categoriesById,
+                    formatConfig = snap.formatConfig,
+                ),
+            )
+        }
     }
 
     // --- Settings & Portability Actions ---

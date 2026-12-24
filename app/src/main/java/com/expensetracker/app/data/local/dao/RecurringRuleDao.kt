@@ -31,6 +31,12 @@ interface RecurringRuleDao {
     @Update
     suspend fun update(rule: RecurringRuleEntity)
 
+    @Query("UPDATE recurring_rules SET payeeName = :newPayee WHERE LOWER(TRIM(payeeName)) = LOWER(TRIM(:oldPayee))")
+    suspend fun renamePayee(
+        oldPayee: String,
+        newPayee: String,
+    )
+
     @Query("DELETE FROM recurring_rules WHERE id = :id")
     suspend fun deleteById(id: Long)
 

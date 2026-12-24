@@ -1,5 +1,8 @@
 package com.expensetracker.app.ui.screens.reports
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,17 +19,25 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,13 +45,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.expensetracker.app.R
+import com.expensetracker.app.data.local.entity.RecurringRuleEntity
+import com.expensetracker.app.domain.export.PdfReportExporter
 import com.expensetracker.app.domain.finance.MoneyFormatter
 import com.expensetracker.app.domain.finance.PeriodType
+import com.expensetracker.app.domain.finance.RepeatChargeCandidate
 import com.expensetracker.app.ui.AppUiState
 import com.expensetracker.app.ui.components.CashFlowBars
 import com.expensetracker.app.ui.components.CategoryDonutChart
 import com.expensetracker.app.ui.components.PeriodSwitcherBar
 import com.expensetracker.app.ui.theme.CategoryVisuals
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -52,15 +68,54 @@ fun ReportsScreen(
     onPreviousPeriod: () -> Unit,
     onNextPeriod: () -> Unit,
     onCustomRangeSelected: (Long, Long) -> Unit,
+    onOpenManagePayees: () -> Unit,
+    onCreateRuleFromRepeatCharge: (RepeatChargeCandidate, (Result<RecurringRuleEntity>) -> Unit) -> Unit,
+    onExportPdfReport: (Uri, (Result<Int>) -> Unit) -> Unit,
 ) {
     val report = uiState.periodReport
     val flow = report.cashFlow
+    val insights = uiState.reportInsights
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    val pdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf"),
+    ) { uri ->
+        if (uri != null) {
+            onExportPdfReport(uri) { res ->
+                scope.launch {
+                    val msg = res.fold(
+                        onSuccess = { count -> "Exported A4 PDF report ($count transactions)" },
+                        onFailure = { err -> "PDF export failed: ${err.message ?: "unknown error"}" },
+                    )
+                    snackbarHostState.showSnackbar(msg)
+                }
+            }
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Reports", style = MaterialTheme.typography.titleLarge) },
+                title = { Text("Reports & Insights", style = MaterialTheme.typography.titleLarge) },
+                actions = {
+                    IconButton(onClick = onOpenManagePayees) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_store),
+                            contentDescription = "Payees & Price History",
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    IconButton(onClick = { pdfLauncher.launch(PdfReportExporter.defaultPdfFileName()) }) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_pdf),
+                            contentDescription = "Export PDF Report",
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             )
         },
@@ -244,6 +299,149 @@ fun ReportsScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 color = deltaColor,
                             )
+                        }
+                    }
+                }
+            }
+
+            // 4. Offline Insights (Creeping Categories, Repeat Charges, Budget Pace)
+            item(key = "insights") {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_insight),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text("Offline Insights", style = MaterialTheme.typography.titleMedium)
+                        }
+
+                        if (insights.isEmpty) {
+                            Text(
+                                text = "Looking steady! As you log more history and budgets, creeping categories, repeat charges, and budget pace alerts will appear here.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            if (insights.budgetPaceWarnings.isNotEmpty()) {
+                                Text("Budget Pace Alerts", style = MaterialTheme.typography.labelLarge, color = Color(0xFFD97706))
+                                insights.budgetPaceWarnings.forEach { warn ->
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color(0xFFD97706).copy(alpha = 0.10f),
+                                    ) {
+                                        Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "${warn.budgetName} (${warn.periodLabel})",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = "On pace for ${MoneyFormatter.format(warn.projectedEndMinor, uiState.formatConfig)} (+${MoneyFormatter.format(warn.projectedOverrunMinor, uiState.formatConfig)} over limit)",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = Color(0xFFB45309),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (insights.creepingCategories.isNotEmpty()) {
+                                Text("Creeping Categories", style = MaterialTheme.typography.labelLarge, color = Color(0xFFDC2626))
+                                insights.creepingCategories.forEach { creep ->
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color(0xFFDC2626).copy(alpha = 0.08f),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(creep.categoryName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                                Text(
+                                                    text = "Baseline ${MoneyFormatter.format(creep.baselineAvgMinor, uiState.formatConfig)} → ${MoneyFormatter.format(creep.currentNetMinor, uiState.formatConfig)}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            Text(
+                                                text = "+${creep.increasePercent}%",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFFDC2626),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (insights.repeatCharges.isNotEmpty()) {
+                                Text("Detected Repeat Charges", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                insights.repeatCharges.forEach { cand ->
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(cand.payeeName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                                Text(
+                                                    text = "${MoneyFormatter.format(cand.typicalAmountMinor, uiState.formatConfig)} · ${cand.occurrenceCount}x (~every ${cand.averageIntervalDays}d)",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            AssistChip(
+                                                onClick = {
+                                                    onCreateRuleFromRepeatCharge(cand) { res ->
+                                                        scope.launch {
+                                                            snackbarHostState.showSnackbar(
+                                                                res.fold(
+                                                                    onSuccess = { "Added recurring reminder for ${cand.payeeName}" },
+                                                                    onFailure = { it.message ?: "Failed to create rule" },
+                                                                ),
+                                                            )
+                                                        }
+                                                    }
+                                                },
+                                                label = { Text("+ Track") },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onOpenManagePayees,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(painterResource(R.drawable.ic_store), contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Stores & Prices", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { pdfLauncher.launch(PdfReportExporter.defaultPdfFileName()) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(painterResource(R.drawable.ic_pdf), contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Export PDF", maxLines = 1)
+                            }
                         }
                     }
                 }

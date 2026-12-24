@@ -357,6 +357,8 @@ fun TransactionsScreen(
                                     accountsById = uiState.accountsById,
                                     formatConfig = uiState.formatConfig,
                                     showTransactionTime = uiState.preferences.showTransactionTime,
+                                    secondaryCurrencyCode = uiState.preferences.secondaryCurrencyCode,
+                                    secondaryCurrencyRate = uiState.secondaryCurrencyRate,
                                     onClick = { onEditTransaction(detail) },
                                     onDelete = { deleteWithUndo(detail) },
                                 )
@@ -628,6 +630,8 @@ private fun CalendarMonthView(
                         accountsById = uiState.accountsById,
                         formatConfig = uiState.formatConfig,
                         showTransactionTime = uiState.preferences.showTransactionTime,
+                        secondaryCurrencyCode = uiState.preferences.secondaryCurrencyCode,
+                        secondaryCurrencyRate = uiState.secondaryCurrencyRate,
                         onClick = { onEdit(detail) },
                         onDelete = { onDelete(detail) },
                     )

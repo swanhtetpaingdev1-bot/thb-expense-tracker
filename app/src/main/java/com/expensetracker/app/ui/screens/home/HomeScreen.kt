@@ -51,6 +51,7 @@ import com.expensetracker.app.data.local.entity.TransactionWithDetails
 import com.expensetracker.app.data.local.preferences.HomeLayoutMode
 import com.expensetracker.app.domain.finance.MoneyFormatter
 import com.expensetracker.app.domain.finance.PeriodType
+import com.expensetracker.app.domain.fx.FxConverter
 import com.expensetracker.app.ui.AppUiState
 import com.expensetracker.app.ui.components.CategoryStackedBar
 import com.expensetracker.app.ui.components.PeriodSwitcherBar
@@ -220,6 +221,8 @@ fun HomeScreen(
                         accountsById = uiState.accountsById,
                         formatConfig = uiState.formatConfig,
                         showTransactionTime = uiState.preferences.showTransactionTime,
+                        secondaryCurrencyCode = uiState.preferences.secondaryCurrencyCode,
+                        secondaryCurrencyRate = uiState.secondaryCurrencyRate,
                         onClick = { onEditTransaction(detail) },
                         onDelete = { deleteWithUndo(detail) },
                     )
@@ -237,6 +240,8 @@ private fun HomeSummaryCard(
     val flow = uiState.homeCashFlow
     val layoutMode = uiState.preferences.homeLayoutMode
     val displayBalance = flow.netSavingsMinor + uiState.homeCarryOverMinor
+    val secCode = uiState.preferences.secondaryCurrencyCode
+    val secRate = uiState.secondaryCurrencyRate
 
     val activeBudgets = uiState.budgetStatuses.filter { !it.budget.isArchived }
     val primaryBudget = activeBudgets.firstOrNull { it.budget.categoryId == null } ?: activeBudgets.firstOrNull()
@@ -267,6 +272,19 @@ private fun HomeSummaryCard(
                             style = MaterialTheme.typography.headlineLarge,
                             color = remColor,
                         )
+                        if (!secCode.isNullOrBlank() && secRate != null && secRate > 0.0) {
+                            Text(
+                                text = FxConverter.formatSecondaryEquivalent(
+                                    primaryAmountMinor = primaryBudget.remainingMinor,
+                                    secondaryCurrencyCode = secCode,
+                                    storedBaseToQuoteRate = secRate,
+                                    decimalMode = uiState.formatConfig.decimalMode,
+                                    hideBalances = uiState.formatConfig.hideBalances,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Spacer(modifier = Modifier.height(8.dp))
                         LinearProgressIndicator(
                             progress = { primaryBudget.utilizationRatio.coerceIn(0f, 1f) },
@@ -306,6 +324,7 @@ private fun HomeSummaryCard(
                 HomeLayoutMode.SPENDING_ONLY,
                 -> {
                     val isBalanceMode = layoutMode == HomeLayoutMode.BALANCE
+                    val headlineMinor = if (isBalanceMode) displayBalance else flow.netExpenseMinor
                     Text(
                         text = if (isBalanceMode) "Net Balance (${uiState.homeWindow.label})" else "Spending (${uiState.homeWindow.label})",
                         style = MaterialTheme.typography.bodyMedium,
@@ -313,13 +332,23 @@ private fun HomeSummaryCard(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = MoneyFormatter.format(
-                            if (isBalanceMode) displayBalance else flow.netExpenseMinor,
-                            uiState.formatConfig,
-                        ),
+                        text = MoneyFormatter.format(headlineMinor, uiState.formatConfig),
                         style = MaterialTheme.typography.headlineLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
+                    if (!secCode.isNullOrBlank() && secRate != null && secRate > 0.0) {
+                        Text(
+                            text = FxConverter.formatSecondaryEquivalent(
+                                primaryAmountMinor = headlineMinor,
+                                secondaryCurrencyCode = secCode,
+                                storedBaseToQuoteRate = secRate,
+                                decimalMode = uiState.formatConfig.decimalMode,
+                                hideBalances = uiState.formatConfig.hideBalances,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
 
                     if (isBalanceMode) {
                         Spacer(modifier = Modifier.height(10.dp))

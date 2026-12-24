@@ -24,6 +24,9 @@ interface FxRateDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAllReplace(rates: List<FxRateCacheEntity>)
 
+    @Query("DELETE FROM fx_rate_cache WHERE pairKey = :pairKey")
+    suspend fun deleteByPairKey(pairKey: String)
+
     @Query("DELETE FROM fx_rate_cache")
     suspend fun deleteAll()
 }

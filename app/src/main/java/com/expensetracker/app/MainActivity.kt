@@ -39,9 +39,12 @@ import com.expensetracker.app.ui.screens.plan.LoansScreen
 import com.expensetracker.app.ui.screens.plan.PlanningHubScreen
 import com.expensetracker.app.ui.screens.plan.RecurringScreen
 import com.expensetracker.app.ui.screens.plan.SavingsGoalsScreen
+import com.expensetracker.app.ui.screens.plan.TripsScreen
 import com.expensetracker.app.ui.screens.reports.ReportsScreen
+import com.expensetracker.app.ui.screens.settings.FxRatesScreen
 import com.expensetracker.app.ui.screens.settings.ManageAccountsScreen
 import com.expensetracker.app.ui.screens.settings.ManageCategoriesScreen
+import com.expensetracker.app.ui.screens.settings.ManagePayeesScreen
 import com.expensetracker.app.ui.screens.settings.SettingsScreen
 import com.expensetracker.app.ui.screens.transactions.TransactionsScreen
 import com.expensetracker.app.ui.theme.ExpenseTrackerTheme
@@ -59,10 +62,13 @@ private enum class OverlayRoute {
     ADD_EDIT,
     MANAGE_CATEGORIES,
     MANAGE_ACCOUNTS,
+    MANAGE_PAYEES,
+    FX_RATES,
     BUDGETS,
     RECURRING,
     SAVINGS_GOALS,
     LOANS,
+    TRIPS,
 }
 
 class MainActivity : ComponentActivity() {
@@ -120,13 +126,16 @@ class MainActivity : ComponentActivity() {
                             expenseSmartSuggestions = uiState.expenseSmartSuggestions,
                             incomeSmartSuggestions = uiState.incomeSmartSuggestions,
                             formatConfig = uiState.formatConfig,
+                            primaryCurrencyCode = prefs.currencyCode,
+                            trips = uiState.tripSummaries.map { it.trip },
+                            fxRatesByPairKey = uiState.fxRatesByPairKey,
                             onBack = {
                                 overlayRoute = OverlayRoute.NONE
                                 editingTxId = null
                             },
                             onCreateCategory = viewModel::createCategory,
                             onCreateTag = viewModel::createTag,
-                            onSave = { existingId, prevTs, type, amountMinor, accountId, toAccountId, categoryId, subCategoryId, refundForCatId, payee, note, ts, hasTime, isSplit, splits, tagIds, transferFeeMinor, onResult ->
+                            onSave = { existingId, prevTs, type, amountMinor, accountId, toAccountId, categoryId, subCategoryId, refundForCatId, payee, note, ts, hasTime, isSplit, splits, tagIds, transferFeeMinor, origCur, origAmt, fxRate, tripId, onResult ->
                                 viewModel.saveTransaction(
                                     existingId = existingId,
                                     previousTimestampMillis = prevTs,
@@ -145,6 +154,10 @@ class MainActivity : ComponentActivity() {
                                     splits = splits,
                                     tagIds = tagIds,
                                     transferFeeMinor = transferFeeMinor,
+                                    originalCurrencyCode = origCur,
+                                    originalAmountMinor = origAmt,
+                                    exchangeRate = fxRate,
+                                    tripId = tripId,
                                     onResult = onResult,
                                 )
                             },
@@ -175,6 +188,26 @@ class MainActivity : ComponentActivity() {
                         onCreateAccount = viewModel::createAccount,
                         onUpdateAccount = viewModel::updateAccount,
                         onArchiveAccount = viewModel::archiveAccount,
+                    )
+
+                    OverlayRoute.MANAGE_PAYEES -> ManagePayeesScreen(
+                        uiState = uiState,
+                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onRenamePayee = viewModel::renamePayee,
+                        onMergePayees = viewModel::mergePayees,
+                        onEditTransaction = { detail ->
+                            editingTxId = detail.transaction.id
+                            overlayRoute = OverlayRoute.ADD_EDIT
+                        },
+                    )
+
+                    OverlayRoute.FX_RATES -> FxRatesScreen(
+                        uiState = uiState,
+                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onSetSecondaryCurrency = viewModel::setSecondaryCurrencyCode,
+                        onRefreshRates = viewModel::refreshFxRates,
+                        onSaveManualRate = viewModel::saveManualFxRate,
+                        onDeleteManualOverride = viewModel::deleteManualFxOverride,
                     )
 
                     OverlayRoute.BUDGETS -> BudgetsScreen(
@@ -212,6 +245,18 @@ class MainActivity : ComponentActivity() {
                         onRecordPayment = viewModel::recordLoanPayment,
                         onToggleClosed = viewModel::toggleLoanClosed,
                         onDeleteLoan = viewModel::deleteLoan,
+                    )
+
+                    OverlayRoute.TRIPS -> TripsScreen(
+                        uiState = uiState,
+                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onSaveTrip = viewModel::saveTrip,
+                        onToggleTripActive = viewModel::toggleTripActive,
+                        onDeleteTrip = viewModel::deleteTrip,
+                        onEditTransaction = { detail ->
+                            editingTxId = detail.transaction.id
+                            overlayRoute = OverlayRoute.ADD_EDIT
+                        },
                     )
 
                     OverlayRoute.NONE -> Scaffold(
@@ -333,6 +378,7 @@ class MainActivity : ComponentActivity() {
                                     onOpenSavingsGoals = { overlayRoute = OverlayRoute.SAVINGS_GOALS },
                                     onOpenLoans = { overlayRoute = OverlayRoute.LOANS },
                                     onOpenAccountsAndPots = { overlayRoute = OverlayRoute.MANAGE_ACCOUNTS },
+                                    onOpenTrips = { overlayRoute = OverlayRoute.TRIPS },
                                 )
 
                                 MainTab.REPORTS -> ReportsScreen(
@@ -341,12 +387,19 @@ class MainActivity : ComponentActivity() {
                                     onPreviousPeriod = { viewModel.shiftReportPeriod(-1) },
                                     onNextPeriod = { viewModel.shiftReportPeriod(1) },
                                     onCustomRangeSelected = viewModel::setReportCustomRange,
+                                    onOpenManagePayees = { overlayRoute = OverlayRoute.MANAGE_PAYEES },
+                                    onCreateRuleFromRepeatCharge = viewModel::createRuleFromRepeatCharge,
+                                    onExportPdfReport = { uri, onResult ->
+                                        viewModel.exportPdfReportToUri(uri, useCurrentReportPeriod = true, onResult = onResult)
+                                    },
                                 )
 
                                 MainTab.SETTINGS -> SettingsScreen(
                                     uiState = uiState,
                                     onOpenManageCategories = { overlayRoute = OverlayRoute.MANAGE_CATEGORIES },
                                     onOpenManageAccounts = { overlayRoute = OverlayRoute.MANAGE_ACCOUNTS },
+                                    onOpenManagePayees = { overlayRoute = OverlayRoute.MANAGE_PAYEES },
+                                    onOpenFxRates = { overlayRoute = OverlayRoute.FX_RATES },
                                     onSetHomeLayoutMode = viewModel::setHomeLayoutMode,
                                     onSetCarryOverBalance = viewModel::setCarryOverBalance,
                                     onSetCurrency = viewModel::setCurrency,
@@ -362,6 +415,9 @@ class MainActivity : ComponentActivity() {
                                     onShareCsv = { onResult -> viewModel.shareCsv(null, onResult) },
                                     onLoadCsvPreview = viewModel::loadCsvPreviewFromUri,
                                     onImportMappedCsv = viewModel::importMappedCsv,
+                                    onExportPdfReport = { uri, onResult ->
+                                        viewModel.exportPdfReportToUri(uri, useCurrentReportPeriod = false, onResult = onResult)
+                                    },
                                 )
                             }
                         }
