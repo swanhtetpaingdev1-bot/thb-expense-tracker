@@ -14,7 +14,13 @@ import com.expensetracker.app.data.local.entity.BudgetPeriodType
 import com.expensetracker.app.data.local.entity.CaptureSource
 import com.expensetracker.app.data.local.entity.CategoryEntity
 import com.expensetracker.app.data.local.entity.CategoryType
+import com.expensetracker.app.data.local.entity.DailyCheckInEntity
 import com.expensetracker.app.data.local.entity.FxRateCacheEntity
+import com.expensetracker.app.data.local.entity.GroupEntity
+import com.expensetracker.app.data.local.entity.GroupMemberEntity
+import com.expensetracker.app.data.local.entity.GroupWithDetails
+import com.expensetracker.app.data.local.entity.InvestmentHoldingEntity
+import com.expensetracker.app.data.local.entity.InvestmentKind
 import com.expensetracker.app.data.local.entity.LoanEntity
 import com.expensetracker.app.data.local.entity.LoanKind
 import com.expensetracker.app.data.local.entity.LoanWithPayments
@@ -43,6 +49,7 @@ import com.expensetracker.app.data.repository.CsvPreview
 import com.expensetracker.app.data.repository.ReceiptLineDraft
 import com.expensetracker.app.data.repository.SmartSuggestion
 import com.expensetracker.app.data.repository.SplitDraft
+import com.expensetracker.app.data.repository.StreakRepository
 import com.expensetracker.app.data.repository.StreakSummary
 import com.expensetracker.app.domain.capture.LocalAskAnswer
 import com.expensetracker.app.domain.capture.LocalAskEngine
@@ -53,7 +60,11 @@ import com.expensetracker.app.domain.export.PdfReportExporter
 import com.expensetracker.app.domain.finance.BudgetCalculator
 import com.expensetracker.app.domain.finance.BudgetStatus
 import com.expensetracker.app.domain.finance.CashFlowSummary
+import com.expensetracker.app.domain.finance.CatchUpDayStatus
 import com.expensetracker.app.domain.finance.CategoryBreakdownRow
+import com.expensetracker.app.domain.finance.FiCalculator
+import com.expensetracker.app.domain.finance.GroupSettlementCalculator
+import com.expensetracker.app.domain.finance.GroupSummary
 import com.expensetracker.app.domain.finance.InsightsCalculator
 import com.expensetracker.app.domain.finance.LoanCalculator
 import com.expensetracker.app.domain.finance.LoanSummary
@@ -61,17 +72,21 @@ import com.expensetracker.app.domain.finance.MoneyFormatConfig
 import com.expensetracker.app.domain.finance.MoneyPlanSummary
 import com.expensetracker.app.domain.finance.MonthProjection
 import com.expensetracker.app.domain.finance.MonthProjectionCalculator
+import com.expensetracker.app.domain.finance.NetWorthSummary
 import com.expensetracker.app.domain.finance.PayeeStatsCalculator
 import com.expensetracker.app.domain.finance.PayeeSummary
 import com.expensetracker.app.domain.finance.PeriodReport
 import com.expensetracker.app.domain.finance.PeriodType
 import com.expensetracker.app.domain.finance.PeriodWindow
 import com.expensetracker.app.domain.finance.PeriodWindowCalculator
+import com.expensetracker.app.domain.finance.PowerScoreCalculator
+import com.expensetracker.app.domain.finance.PowerScoreSummary
 import com.expensetracker.app.domain.finance.RecurringScheduleCalculator
 import com.expensetracker.app.domain.finance.RepeatChargeCandidate
 import com.expensetracker.app.domain.finance.ReportCalculator
 import com.expensetracker.app.domain.finance.ReportsInsights
 import com.expensetracker.app.domain.finance.SubscriptionSummary
+import com.expensetracker.app.domain.finance.TrailingMonthlyAverages
 import com.expensetracker.app.domain.finance.TripSummary
 import com.expensetracker.app.domain.finance.TripSummaryCalculator
 import com.expensetracker.app.domain.fx.FxConverter
@@ -138,6 +153,14 @@ data class AppUiState(
     // Phase 3A Capture & Auto-Log state
     val pendingCaptures: List<PendingCaptureEntity> = emptyList(),
     val autoLogRules: List<AutoLogRuleEntity> = emptyList(),
+    // Phase 3B Power Score, Catch-up Week, Groups & FI/Net Worth state
+    val powerScoreSummary: PowerScoreSummary = PowerScoreSummary(),
+    val catchUpWeek: List<CatchUpDayStatus> = emptyList(),
+    val unloggedRecentDaysCount: Int = 0,
+    val groupSummaries: List<GroupSummary> = emptyList(),
+    val investmentHoldings: List<InvestmentHoldingEntity> = emptyList(),
+    val netWorthSummary: NetWorthSummary = NetWorthSummary(),
+    val trailingMonthlyAverages: TrailingMonthlyAverages = TrailingMonthlyAverages(),
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -154,6 +177,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (logged > 0) {
                 container.checkAndNotifyBudgetAlerts()
             }
+            container.streakRepository.reconcileStreakFreezes(container.preferencesRepository)
             val prefs = container.preferencesRepository.current()
             if (!prefs.secondaryCurrencyCode.isNullOrBlank()) {
                 container.fxRateRepository.refreshIfStale(prefs.currencyCode)
@@ -170,7 +194,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private data class AuxData(
-        val streak: StreakSummary,
+        val checkIns: List<DailyCheckInEntity>,
         val payees: List<String>,
         val expSuggestions: List<SmartSuggestion>,
         val incSuggestions: List<SmartSuggestion>,
@@ -190,6 +214,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val autoLogRules: List<AutoLogRuleEntity>,
     )
 
+    private data class ExtrasData(
+        val travelFx: TravelFxData,
+        val groups: List<GroupWithDetails>,
+        val holdings: List<InvestmentHoldingEntity>,
+    )
+
     private val coreFlow = combine(
         container.preferencesRepository.preferencesFlow,
         container.accountRepository.observeAccountsWithBalances(),
@@ -201,12 +231,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val auxFlow = combine(
-        container.streakRepository.observeStreakSummary(),
+        container.streakRepository.observeAllCheckIns(),
         container.transactionRepository.observeRecentPayees(),
         container.transactionRepository.observeSmartSuggestions(TransactionType.EXPENSE),
         container.transactionRepository.observeSmartSuggestions(TransactionType.INCOME),
-    ) { streak, payees, expSug, incSug ->
-        AuxData(streak, payees, expSug, incSug)
+    ) { checkIns, payees, expSug, incSug ->
+        AuxData(checkIns, payees, expSug, incSug)
     }
 
     private val planFlow = combine(
@@ -227,6 +257,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         TravelFxData(trips, fx, pendingCaptures, autoLogRules)
     }
 
+    private val extrasFlow = combine(
+        travelFxFlow,
+        container.groupRepository.observeGroupsWithDetails(),
+        container.investmentHoldingRepository.observeHoldings(),
+    ) { travelFx, groups, holdings ->
+        ExtrasData(travelFx, groups, holdings)
+    }
+
     private val periodFlow = combine(activeDate, homeParams, reportParams) { date, hParams, rParams ->
         Triple(date, hParams, rParams)
     }
@@ -235,9 +273,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         coreFlow,
         auxFlow,
         planFlow,
-        travelFxFlow,
+        extrasFlow,
         periodFlow,
-    ) { core, aux, plan, travelFx, (today, hParams, rParams) ->
+    ) { core, aux, plan, extras, (today, hParams, rParams) ->
+        val travelFx = extras.travelFx
         val zoneId = ZoneId.systemDefault()
         val fixedClock = Clock.fixed(today.atStartOfDay(zoneId).toInstant(), zoneId)
 
@@ -357,6 +396,48 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             hideBalances = core.prefs.hideBalances,
         )
 
+        val todayEpochDay = today.toEpochDay()
+        val powerScoreSummary = PowerScoreCalculator.evaluate(
+            checkIns = aux.checkIns,
+            totalTransactions = core.transactions.size,
+            totalBudgets = plan.budgets.size,
+            totalGoals = plan.goals.size,
+            receiptTransactionsCount = core.transactions.count { !it.transaction.receiptImagePath.isNullOrBlank() },
+            freezesAvailable = core.prefs.streakFreezeCount,
+            usedFreezeDays = core.prefs.streakFreezeUsedDays,
+            todayEpochDay = todayEpochDay,
+        )
+        val streakSummary = StreakSummary(
+            currentStreakDays = powerScoreSummary.currentStreakDays,
+            powerScore = powerScoreSummary.score,
+            todayLoggedCount = powerScoreSummary.todayLoggedCount,
+            todayMarkedNothingSpent = powerScoreSummary.todayMarkedNothingSpent,
+        )
+        val catchUpWeek = PowerScoreCalculator.buildCatchUpWeek(
+            checkIns = aux.checkIns,
+            transactions = core.transactions,
+            usedFreezeDays = core.prefs.streakFreezeUsedDays,
+            today = today,
+            zoneId = zoneId,
+        )
+        val unloggedRecentDaysCount = catchUpWeek.count { it.isUnlogged }
+
+        val groupSummaries = extras.groups.map { GroupSettlementCalculator.summarizeGroup(it) }
+        val netWorthSummary = FiCalculator.computeNetWorth(
+            accountsWithBalances = core.accounts,
+            holdings = extras.holdings,
+            loanSummaries = loanSummaries,
+            includeLoans = core.prefs.fiIncludeLoansInNetWorth,
+            primaryCurrencyCode = core.prefs.currencyCode,
+            ratesByPairKey = ratesByKey,
+        )
+        val trailingAverages = FiCalculator.estimateTrailingMonthlyAverages(
+            transactions = core.transactions,
+            today = today,
+            zoneId = zoneId,
+            maxMonths = 3,
+        )
+
         AppUiState(
             preferences = core.prefs,
             formatConfig = fmtConfig,
@@ -369,7 +450,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             payeeSuggestions = aux.payees,
             expenseSmartSuggestions = aux.expSuggestions,
             incomeSmartSuggestions = aux.incSuggestions,
-            streakSummary = aux.streak,
+            streakSummary = streakSummary,
             homeWindow = homeWin,
             homeCashFlow = homeCashFlow,
             homeCarryOverMinor = carryOver,
@@ -393,6 +474,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             reportInsights = reportInsights,
             pendingCaptures = travelFx.pendingCaptures,
             autoLogRules = travelFx.autoLogRules,
+            powerScoreSummary = powerScoreSummary,
+            catchUpWeek = catchUpWeek,
+            unloggedRecentDaysCount = unloggedRecentDaysCount,
+            groupSummaries = groupSummaries,
+            investmentHoldings = extras.holdings,
+            netWorthSummary = netWorthSummary,
+            trailingMonthlyAverages = trailingAverages,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -406,6 +494,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val logged = container.recurringRepository.processDueAutoLogRules(today = now)
             if (logged > 0) container.checkAndNotifyBudgetAlerts(today = now)
+            container.streakRepository.reconcileStreakFreezes(container.preferencesRepository, today = now)
         }
     }
 
@@ -442,7 +531,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun markNothingSpentToday() {
-        viewModelScope.launch { container.streakRepository.markNothingSpentToday() }
+        viewModelScope.launch {
+            container.streakRepository.markNothingSpentToday()
+            container.streakRepository.reconcileStreakFreezes(container.preferencesRepository)
+        }
+    }
+
+    fun toggleNothingSpentForDate(date: LocalDate, onResult: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val updated = container.streakRepository.toggleNothingSpentForDate(date)
+            container.streakRepository.reconcileStreakFreezes(container.preferencesRepository)
+            onResult(updated)
+        }
     }
 
     fun saveTransaction(
@@ -1178,10 +1278,173 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun importMappedCsv(
         preview: CsvPreview,
         mapping: CsvColumnMapping,
+        skipDuplicates: Boolean = false,
         onResult: (Result<Int>) -> Unit,
     ) {
         viewModelScope.launch {
-            onResult(container.backupRepository.importMappedCsv(preview, mapping))
+            onResult(container.backupRepository.importMappedCsv(preview, mapping, skipDuplicates = skipDuplicates))
+        }
+    }
+
+    // ---- Phase 3B Offline Groups ----
+
+    fun createGroup(
+        name: String,
+        currencyCode: String,
+        note: String?,
+        selfMemberName: String,
+        extraMembers: List<String>,
+        onResult: (Result<Long>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            onResult(
+                container.groupRepository.createGroup(
+                    name = name,
+                    currencyCode = currencyCode,
+                    note = note,
+                    selfMemberName = selfMemberName,
+                    extraMemberNames = extraMembers,
+                ),
+            )
+        }
+    }
+
+    fun updateGroup(group: GroupEntity, onResult: (Result<Unit>) -> Unit) {
+        viewModelScope.launch { onResult(container.groupRepository.updateGroup(group)) }
+    }
+
+    fun toggleArchiveGroup(group: GroupEntity) {
+        viewModelScope.launch { container.groupRepository.toggleArchiveGroup(group) }
+    }
+
+    fun deleteGroup(groupId: Long) {
+        viewModelScope.launch { container.groupRepository.deleteGroup(groupId) }
+    }
+
+    fun addGroupMember(
+        groupId: Long,
+        name: String,
+        isSelf: Boolean = false,
+        onResult: (Result<Long>) -> Unit,
+    ) {
+        viewModelScope.launch { onResult(container.groupRepository.addMember(groupId, name, isSelf)) }
+    }
+
+    fun renameGroupMember(member: GroupMemberEntity, newName: String, onResult: (Result<Unit>) -> Unit) {
+        viewModelScope.launch { onResult(container.groupRepository.renameMember(member, newName)) }
+    }
+
+    fun setGroupSelfMember(groupId: Long, memberId: Long) {
+        viewModelScope.launch { container.groupRepository.setSelfMember(groupId, memberId) }
+    }
+
+    fun deleteGroupMember(memberId: Long, onResult: (Result<Unit>) -> Unit) {
+        viewModelScope.launch { onResult(container.groupRepository.deleteMember(memberId)) }
+    }
+
+    fun logSharedBill(
+        groupId: Long,
+        title: String,
+        totalAmountMinor: Long,
+        paidByMemberId: Long,
+        memberSharesMinor: Map<Long, Long>,
+        timestampMillis: Long,
+        logToMyTransactions: Boolean,
+        countOnlyMyShareInBudget: Boolean,
+        accountId: Long?,
+        categoryId: Long?,
+        groupName: String,
+        note: String?,
+        onResult: (Result<Unit>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            onResult(
+                container.groupRepository.logSharedBill(
+                    groupId = groupId,
+                    title = title,
+                    totalAmountMinor = totalAmountMinor,
+                    paidByMemberId = paidByMemberId,
+                    memberSharesMinor = memberSharesMinor,
+                    timestampMillis = timestampMillis,
+                    logToMyTransactions = logToMyTransactions,
+                    countOnlyMyShareInBudget = countOnlyMyShareInBudget,
+                    accountId = accountId,
+                    categoryId = categoryId,
+                    groupName = groupName,
+                    note = note,
+                ),
+            )
+        }
+    }
+
+    fun markGroupBillSettled(splitIds: List<Long>) {
+        viewModelScope.launch { container.groupRepository.markBillSettled(splitIds) }
+    }
+
+    fun markGroupTransferSettled(
+        groupId: Long,
+        fromMember: GroupMemberEntity,
+        toMember: GroupMemberEntity,
+        amountMinor: Long,
+        onResult: (Result<Unit>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            onResult(container.groupRepository.markTransferSettled(groupId, fromMember, toMember, amountMinor))
+        }
+    }
+
+    fun deleteGroupBill(splitIds: List<Long>) {
+        viewModelScope.launch { container.groupRepository.deleteBill(splitIds) }
+    }
+
+    // ---- Phase 3B Investments & Path to FI ----
+
+    fun saveInvestmentHolding(
+        existingId: Long,
+        name: String,
+        kind: InvestmentKind,
+        quantity: Double,
+        currentValueMinor: Long,
+        costBasisMinor: Long,
+        currencyCode: String,
+        onResult: (Result<Long>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            onResult(
+                container.investmentHoldingRepository.saveHolding(
+                    existingId = existingId,
+                    name = name,
+                    kind = kind,
+                    quantity = quantity,
+                    currentValueMinor = currentValueMinor,
+                    costBasisMinor = costBasisMinor,
+                    currencyCode = currencyCode,
+                ),
+            )
+        }
+    }
+
+    fun deleteInvestmentHolding(id: Long) {
+        viewModelScope.launch { container.investmentHoldingRepository.deleteHolding(id) }
+    }
+
+    fun setFiIncludeLoansInNetWorth(include: Boolean) {
+        viewModelScope.launch { container.preferencesRepository.setFiIncludeLoansInNetWorth(include) }
+    }
+
+    fun setFiAssumptions(
+        expectedReturnPct: Double,
+        safeWithdrawalRatePct: Double,
+        currentAge: Int?,
+        targetAge: Int?,
+    ) {
+        viewModelScope.launch {
+            container.preferencesRepository.setFiAssumptions(
+                expectedReturnPct = expectedReturnPct,
+                safeWithdrawalRatePct = safeWithdrawalRatePct,
+                currentAge = currentAge,
+                targetAge = targetAge,
+            )
         }
     }
 }

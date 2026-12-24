@@ -64,6 +64,8 @@ data class BackupRestoreStats(
     val loansRestored: Int = 0,
     val receiptLineItemsRestored: Int = 0,
     val autoLogRulesRestored: Int = 0,
+    val groupsRestored: Int = 0,
+    val investmentHoldingsRestored: Int = 0,
 )
 
 data class CsvPreview(
@@ -76,7 +78,11 @@ data class CsvColumnMapping(
     val amountIndex: Int,
     val typeIndex: Int? = null,
     val categoryIndex: Int? = null,
+    val subCategoryIndex: Int? = null,
     val accountIndex: Int? = null,
     val payeeIndex: Int? = null,
     val noteIndex: Int? = null,
+    val currencyIndex: Int? = null,
+    val tagIndex: Int? = null,
+    val preset: com.expensetracker.app.domain.export.CsvImportPreset = com.expensetracker.app.domain.export.CsvImportPreset.AUTO_CUSTOM,
 )

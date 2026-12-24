@@ -115,7 +115,7 @@ fun SettingsScreen(
     onExportCsv: (Uri, (Result<Int>) -> Unit) -> Unit,
     onShareCsv: ((Result<Intent>) -> Unit) -> Unit,
     onLoadCsvPreview: (Uri, (Result<CsvPreview>) -> Unit) -> Unit,
-    onImportMappedCsv: (CsvPreview, CsvColumnMapping, (Result<Int>) -> Unit) -> Unit,
+    onImportMappedCsv: (CsvPreview, CsvColumnMapping, Boolean, (Result<Int>) -> Unit) -> Unit,
     onExportPdfReport: (Uri, (Result<Int>) -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
@@ -634,9 +634,11 @@ fun SettingsScreen(
     if (preview != null) {
         CsvImportSheet(
             preview = preview,
+            existingTransactions = uiState.allTransactions,
+            primaryCurrencyCode = prefs.currencyCode,
             onDismiss = { csvPreview = null },
-            onImport = { mapping, onResult ->
-                onImportMappedCsv(preview, mapping) { result ->
+            onImport = { mapping, skipDuplicates, onResult ->
+                onImportMappedCsv(preview, mapping, skipDuplicates) { result ->
                     result.onSuccess { count ->
                         showMessage("Imported $count transactions from CSV")
                     }

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -81,6 +82,15 @@ data class UserPreferences(
     val moneyPlan: MoneyPlanPrefs = MoneyPlanPrefs(),
     val secondaryCurrencyCode: String? = null,
     val duplicateWindowMinutes: Int = 10,
+    // Phase 3B streak freezes & FI assumptions (stored in DataStore; no Room schema change)
+    val streakFreezeCount: Int = 0,
+    val streakFreezeUsedDays: Set<Long> = emptySet(),
+    val streakFreezeLastAwardedDay: Long? = null,
+    val fiIncludeLoansInNetWorth: Boolean = true,
+    val fiExpectedReturnPct: Double = 7.0,
+    val fiSafeWithdrawalRatePct: Double = 4.0,
+    val fiCurrentAge: Int? = null,
+    val fiTargetAge: Int? = null,
 )
 
 private val Context.userSettingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "user_settings")
@@ -111,11 +121,24 @@ class UserPreferencesRepository(private val context: Context) {
         val LAST_RECURRING_NOTIF_DAY = longPreferencesKey("last_recurring_notif_day")
         val SECONDARY_CURRENCY_CODE = stringPreferencesKey("secondary_currency_code")
         val DUPLICATE_WINDOW_MINUTES = intPreferencesKey("duplicate_window_minutes")
+        val STREAK_FREEZE_COUNT = intPreferencesKey("streak_freeze_count")
+        val STREAK_FREEZE_USED_DAYS = stringPreferencesKey("streak_freeze_used_days")
+        val STREAK_FREEZE_LAST_AWARDED_DAY = longPreferencesKey("streak_freeze_last_awarded_day")
+        val FI_INCLUDE_LOANS = booleanPreferencesKey("fi_include_loans_in_net_worth")
+        val FI_EXPECTED_RETURN_PCT = doublePreferencesKey("fi_expected_return_pct")
+        val FI_SWR_PCT = doublePreferencesKey("fi_safe_withdrawal_rate_pct")
+        val FI_CURRENT_AGE = intPreferencesKey("fi_current_age")
+        val FI_TARGET_AGE = intPreferencesKey("fi_target_age")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.userSettingsDataStore.data.map { prefs ->
         val rawBuckets = prefs[Keys.PLAN_CATEGORY_BUCKETS_JSON]
         val bucketMap = decodeBucketMap(rawBuckets)
+        val usedDays = prefs[Keys.STREAK_FREEZE_USED_DAYS]
+            ?.split(",")
+            ?.mapNotNull { it.trim().toLongOrNull() }
+            ?.toSet()
+            .orEmpty()
         UserPreferences(
             lastUsedAccountId = prefs[Keys.LAST_USED_ACCOUNT_ID] ?: SeedDefaults.CASH_ACCOUNT_ID,
             homeLayoutMode = enumOrDefault(prefs[Keys.HOME_LAYOUT_MODE], HomeLayoutMode.BALANCE),
@@ -140,6 +163,14 @@ class UserPreferencesRepository(private val context: Context) {
             ),
             secondaryCurrencyCode = prefs[Keys.SECONDARY_CURRENCY_CODE]?.takeIf { it.isNotBlank() },
             duplicateWindowMinutes = (prefs[Keys.DUPLICATE_WINDOW_MINUTES] ?: 10).coerceIn(1, 120),
+            streakFreezeCount = (prefs[Keys.STREAK_FREEZE_COUNT] ?: 0).coerceIn(0, 3),
+            streakFreezeUsedDays = usedDays,
+            streakFreezeLastAwardedDay = prefs[Keys.STREAK_FREEZE_LAST_AWARDED_DAY],
+            fiIncludeLoansInNetWorth = prefs[Keys.FI_INCLUDE_LOANS] ?: true,
+            fiExpectedReturnPct = prefs[Keys.FI_EXPECTED_RETURN_PCT] ?: 7.0,
+            fiSafeWithdrawalRatePct = prefs[Keys.FI_SWR_PCT] ?: 4.0,
+            fiCurrentAge = prefs[Keys.FI_CURRENT_AGE],
+            fiTargetAge = prefs[Keys.FI_TARGET_AGE],
         )
     }
 
@@ -244,6 +275,53 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setDuplicateWindowMinutes(minutes: Int) {
         context.userSettingsDataStore.edit { it[Keys.DUPLICATE_WINDOW_MINUTES] = minutes.coerceIn(1, 120) }
+    }
+
+    suspend fun updateStreakFreezeState(
+        availableCount: Int,
+        usedDays: Set<Long>,
+        lastAwardedDay: Long?,
+    ) {
+        val trimmedUsed = usedDays.sorted().takeLast(90).joinToString(",")
+        context.userSettingsDataStore.edit { prefs ->
+            prefs[Keys.STREAK_FREEZE_COUNT] = availableCount.coerceIn(0, 3)
+            if (trimmedUsed.isEmpty()) {
+                prefs.remove(Keys.STREAK_FREEZE_USED_DAYS)
+            } else {
+                prefs[Keys.STREAK_FREEZE_USED_DAYS] = trimmedUsed
+            }
+            if (lastAwardedDay == null) {
+                prefs.remove(Keys.STREAK_FREEZE_LAST_AWARDED_DAY)
+            } else {
+                prefs[Keys.STREAK_FREEZE_LAST_AWARDED_DAY] = lastAwardedDay
+            }
+        }
+    }
+
+    suspend fun setFiIncludeLoansInNetWorth(include: Boolean) {
+        context.userSettingsDataStore.edit { it[Keys.FI_INCLUDE_LOANS] = include }
+    }
+
+    suspend fun setFiAssumptions(
+        expectedReturnPct: Double,
+        safeWithdrawalRatePct: Double,
+        currentAge: Int?,
+        targetAge: Int?,
+    ) {
+        context.userSettingsDataStore.edit { prefs ->
+            prefs[Keys.FI_EXPECTED_RETURN_PCT] = expectedReturnPct.coerceIn(-20.0, 30.0)
+            prefs[Keys.FI_SWR_PCT] = safeWithdrawalRatePct.coerceIn(0.5, 20.0)
+            if (currentAge == null) {
+                prefs.remove(Keys.FI_CURRENT_AGE)
+            } else {
+                prefs[Keys.FI_CURRENT_AGE] = currentAge.coerceIn(1, 120)
+            }
+            if (targetAge == null) {
+                prefs.remove(Keys.FI_TARGET_AGE)
+            } else {
+                prefs[Keys.FI_TARGET_AGE] = targetAge.coerceIn(1, 120)
+            }
+        }
     }
 
     private fun decodeBucketMap(raw: String?): Map<Long, MoneyBucket> {

@@ -74,6 +74,7 @@ fun ReportsScreen(
     onCreateRuleFromRepeatCharge: (RepeatChargeCandidate, (Result<RecurringRuleEntity>) -> Unit) -> Unit,
     onExportPdfReport: (Uri, (Result<Int>) -> Unit) -> Unit,
     onAskLocalFinance: (String) -> LocalAskAnswer,
+    onOpenFiNetWorth: () -> Unit = {},
 ) {
     val report = uiState.periodReport
     val flow = report.cashFlow
@@ -141,6 +142,37 @@ fun ReportsScreen(
 
             item(key = "local_ask") {
                 LocalAskCard(onAsk = onAskLocalFinance)
+            }
+
+            item(key = "net_worth_link") {
+                Surface(
+                    onClick = onOpenFiNetWorth,
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Net Worth & Path to FI", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "Illustrative estimate · ${uiState.investmentHoldings.size} holding(s)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(
+                            text = MoneyFormatter.format(uiState.netWorthSummary.totalNetWorthMinor, uiState.formatConfig),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
             }
 
             // 1. Where did it go?

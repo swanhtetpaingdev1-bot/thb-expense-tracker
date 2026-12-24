@@ -87,6 +87,7 @@ import java.util.Locale
 fun TransactionsScreen(
     uiState: AppUiState,
     onAddTransaction: () -> Unit,
+    onOpenCatchUpWeek: () -> Unit = {},
     onEditTransaction: (TransactionWithDetails) -> Unit,
     onDeleteTransaction: (TransactionWithDetails) -> Unit,
     onRestoreTransaction: (TransactionWithDetails) -> Unit,
@@ -204,6 +205,13 @@ fun TransactionsScreen(
             TopAppBar(
                 title = { Text("Transactions", style = MaterialTheme.typography.titleLarge) },
                 actions = {
+                    IconButton(onClick = onOpenCatchUpWeek) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_streak),
+                            contentDescription = "Catch-up Week",
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                     IconButton(onClick = { csvLauncher.launch(BackupRepository.defaultCsvFileName()) }) {
                         Icon(painterResource(R.drawable.ic_save_file), contentDescription = "Export filtered CSV")
                     }

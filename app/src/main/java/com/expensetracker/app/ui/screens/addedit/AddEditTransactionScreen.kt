@@ -129,6 +129,7 @@ private data class EditableReceiptLineRow(
 fun AddEditTransactionScreen(
     editing: TransactionWithDetails?,
     draftCapture: PendingCaptureEntity? = null,
+    initialDate: LocalDate? = null,
     accounts: List<AccountEntity>,
     defaultAccountId: Long,
     categories: List<CategoryEntity>,
@@ -297,11 +298,27 @@ fun AddEditTransactionScreen(
         }
     }
 
-    val initialZdt = remember(editing, draftCapture) {
-        Instant.ofEpochMilli(existingTx?.timestampMillis ?: draftCapture?.timestampMillis ?: System.currentTimeMillis()).atZone(zoneId)
+    val initialZdt = remember(editing, draftCapture, initialDate) {
+        val baseMillis = existingTx?.timestampMillis
+            ?: draftCapture?.timestampMillis
+            ?: initialDate?.atStartOfDay(zoneId)?.toInstant()?.toEpochMilli()
+            ?: System.currentTimeMillis()
+        Instant.ofEpochMilli(baseMillis).atZone(zoneId)
     }
-    var selectedDate by remember(editing, draftCapture) { mutableStateOf(initialZdt.toLocalDate()) }
-    var includeTime by remember(editing) { mutableStateOf(existingTx?.hasTime ?: true) }
+    var selectedDate by remember(editing, draftCapture, initialDate) {
+        mutableStateOf(
+            if (existingTx == null && draftCapture == null && initialDate != null) {
+                initialDate
+            } else {
+                initialZdt.toLocalDate()
+            },
+        )
+    }
+    var includeTime by remember(editing, draftCapture, initialDate) {
+        mutableStateOf(
+            existingTx?.hasTime ?: !(draftCapture == null && initialDate != null),
+        )
+    }
     var selectedTime by remember(editing, draftCapture) { mutableStateOf(initialZdt.toLocalTime()) }
 
     val selectableTrips = remember(trips, existingTx?.tripId) {

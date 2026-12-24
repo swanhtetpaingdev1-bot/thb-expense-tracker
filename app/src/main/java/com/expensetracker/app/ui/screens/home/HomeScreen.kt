@@ -75,6 +75,8 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenBudgets: () -> Unit,
     onOpenCapture: () -> Unit,
+    onOpenPowerScore: () -> Unit,
+    onOpenCatchUpWeek: () -> Unit,
     onAddTransaction: () -> Unit,
     onEditTransaction: (TransactionWithDetails) -> Unit,
     onDeleteTransaction: (TransactionWithDetails) -> Unit,
@@ -217,10 +219,16 @@ fun HomeScreen(
 
             item(key = "streak_card") {
                 StreakCard(
-                    streakDays = uiState.streakSummary.currentStreakDays,
-                    powerScore = uiState.streakSummary.powerScore,
-                    todayLoggedCount = uiState.streakSummary.todayLoggedCount,
-                    todayNothingSpent = uiState.streakSummary.todayMarkedNothingSpent,
+                    streakDays = uiState.powerScoreSummary.currentStreakDays,
+                    powerScore = uiState.powerScoreSummary.score,
+                    levelLabel = uiState.powerScoreSummary.level.label,
+                    freezesAvailable = uiState.powerScoreSummary.freezesAvailable,
+                    autoAppliedFreezeYesterday = uiState.powerScoreSummary.autoAppliedFreezeYesterday,
+                    unloggedRecentDaysCount = uiState.unloggedRecentDaysCount,
+                    todayLoggedCount = uiState.powerScoreSummary.todayLoggedCount,
+                    todayNothingSpent = uiState.powerScoreSummary.todayMarkedNothingSpent,
+                    onOpenPowerScore = onOpenPowerScore,
+                    onOpenCatchUpWeek = onOpenCatchUpWeek,
                     onMarkNothingSpent = onMarkNothingSpentToday,
                 )
             }
@@ -548,47 +556,91 @@ private fun SummaryMiniStat(
 private fun StreakCard(
     streakDays: Int,
     powerScore: Int,
+    levelLabel: String,
+    freezesAvailable: Int,
+    autoAppliedFreezeYesterday: Boolean,
+    unloggedRecentDaysCount: Int,
     todayLoggedCount: Int,
     todayNothingSpent: Boolean,
+    onOpenPowerScore: () -> Unit,
+    onOpenCatchUpWeek: () -> Unit,
     onMarkNothingSpent: () -> Unit,
 ) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onOpenPowerScore),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 1.dp,
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_streak),
-                contentDescription = "Streak",
-                tint = Color(0xFFEA580C),
-                modifier = Modifier.size(22.dp),
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "$streakDays-day streak · Power $powerScore",
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.SemiBold,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_streak),
+                    contentDescription = "Streak",
+                    tint = Color(0xFFEA580C),
+                    modifier = Modifier.size(22.dp),
                 )
-                val status = when {
-                    todayLoggedCount > 0 -> "$todayLoggedCount logged today"
-                    todayNothingSpent -> "Marked: Nothing spent today"
-                    else -> "No entries logged today"
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "$streakDays-day streak · Power $powerScore",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (freezesAvailable > 0) {
+                            Text(
+                                text = "❄ $freezesAvailable",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF0891B2),
+                            )
+                        }
+                    }
+                    val status = when {
+                        autoAppliedFreezeYesterday -> "❄ Freeze protected yesterday · $levelLabel"
+                        todayLoggedCount > 0 -> "$todayLoggedCount logged today · $levelLabel"
+                        todayNothingSpent -> "Marked: Nothing spent today · $levelLabel"
+                        else -> "No entries logged today · $levelLabel"
+                    }
+                    Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Text(status, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (todayLoggedCount == 0 && !todayNothingSpent) {
-                AssistChip(
-                    onClick = onMarkNothingSpent,
-                    label = { Text("Nothing spent today") },
+                Icon(
+                    painter = painterResource(R.drawable.ic_chevron_right),
+                    contentDescription = "Open Power Score",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
                 )
+            }
+            if ((todayLoggedCount == 0 && !todayNothingSpent) || unloggedRecentDaysCount > 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (todayLoggedCount == 0 && !todayNothingSpent) {
+                        AssistChip(
+                            onClick = onMarkNothingSpent,
+                            label = { Text("Nothing spent today") },
+                        )
+                    }
+                    if (unloggedRecentDaysCount > 0) {
+                        AssistChip(
+                            onClick = onOpenCatchUpWeek,
+                            label = { Text("Catch-up ($unloggedRecentDaysCount)") },
+                        )
+                    }
+                }
             }
         }
     }

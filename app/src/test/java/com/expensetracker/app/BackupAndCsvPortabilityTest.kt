@@ -2,28 +2,45 @@ package com.expensetracker.app
 
 import com.expensetracker.app.data.local.SeedDefaults
 import com.expensetracker.app.data.local.dao.AccountDao
+import com.expensetracker.app.data.local.dao.AutoLogRuleDao
 import com.expensetracker.app.data.local.dao.BudgetDao
 import com.expensetracker.app.data.local.dao.CategoryDao
 import com.expensetracker.app.data.local.dao.DailyCheckInDao
 import com.expensetracker.app.data.local.dao.FxRateDao
+import com.expensetracker.app.data.local.dao.GroupDao
+import com.expensetracker.app.data.local.dao.InvestmentHoldingDao
 import com.expensetracker.app.data.local.dao.LoanDao
+import com.expensetracker.app.data.local.dao.PendingCaptureDao
+import com.expensetracker.app.data.local.dao.ReceiptLineItemDao
 import com.expensetracker.app.data.local.dao.RecurringRuleDao
 import com.expensetracker.app.data.local.dao.SavingsGoalDao
 import com.expensetracker.app.data.local.dao.TagDao
 import com.expensetracker.app.data.local.dao.TransactionDao
 import com.expensetracker.app.data.local.dao.TripDao
 import com.expensetracker.app.data.local.entity.AccountEntity
+import com.expensetracker.app.data.local.entity.AutoLogAction
+import com.expensetracker.app.data.local.entity.AutoLogRuleEntity
 import com.expensetracker.app.data.local.entity.BudgetEntity
 import com.expensetracker.app.data.local.entity.BudgetPeriodType
+import com.expensetracker.app.data.local.entity.CaptureSource
+import com.expensetracker.app.data.local.entity.CaptureStatus
 import com.expensetracker.app.data.local.entity.CategoryEntity
 import com.expensetracker.app.data.local.entity.CategoryType
 import com.expensetracker.app.data.local.entity.DailyCheckInEntity
 import com.expensetracker.app.data.local.entity.FxRateCacheEntity
 import com.expensetracker.app.data.local.entity.GoalContributionEntity
+import com.expensetracker.app.data.local.entity.GroupEntity
+import com.expensetracker.app.data.local.entity.GroupExpenseSplitEntity
+import com.expensetracker.app.data.local.entity.GroupMemberEntity
+import com.expensetracker.app.data.local.entity.GroupWithDetails
+import com.expensetracker.app.data.local.entity.InvestmentHoldingEntity
+import com.expensetracker.app.data.local.entity.InvestmentKind
 import com.expensetracker.app.data.local.entity.LoanEntity
 import com.expensetracker.app.data.local.entity.LoanKind
 import com.expensetracker.app.data.local.entity.LoanPaymentEntity
 import com.expensetracker.app.data.local.entity.LoanWithPayments
+import com.expensetracker.app.data.local.entity.PendingCaptureEntity
+import com.expensetracker.app.data.local.entity.ReceiptLineItemEntity
 import com.expensetracker.app.data.local.entity.RecurringFrequency
 import com.expensetracker.app.data.local.entity.RecurringRuleEntity
 import com.expensetracker.app.data.local.entity.SavingsGoalEntity
@@ -644,4 +661,85 @@ private class RecordingFxRateDao(private val trace: MutableList<String>) : FxRat
     override suspend fun insertAllReplace(rates: List<FxRateCacheEntity>) { trace.add("INS_FX"); items.addAll(rates) }
     override suspend fun deleteByPairKey(pairKey: String) { items.removeAll { it.pairKey == pairKey } }
     override suspend fun deleteAll() { trace.add("DEL_FX"); items.clear() }
+}
+
+private class RecordingReceiptLineItemDao(private val trace: MutableList<String>) : ReceiptLineItemDao {
+    val items = mutableListOf<ReceiptLineItemEntity>()
+    override fun observeForTransaction(transactionId: Long): Flow<List<ReceiptLineItemEntity>> = MutableStateFlow(items.filter { it.transactionId == transactionId })
+    override suspend fun getForTransactionSync(transactionId: Long): List<ReceiptLineItemEntity> = items.filter { it.transactionId == transactionId }
+    override suspend fun getAllSync(): List<ReceiptLineItemEntity> = items.toList()
+    override suspend fun insertAllReplace(items: List<ReceiptLineItemEntity>) { trace.add("INS_RECEIPT_LINES"); this.items.addAll(items) }
+    override suspend fun deleteForTransaction(transactionId: Long) { items.removeAll { it.transactionId == transactionId } }
+    override suspend fun deleteAll() { trace.add("DEL_RECEIPT_LINES"); items.clear() }
+}
+
+private class RecordingAutoLogRuleDao(private val trace: MutableList<String>) : AutoLogRuleDao {
+    val items = mutableListOf<AutoLogRuleEntity>()
+    override fun observeAll(): Flow<List<AutoLogRuleEntity>> = MutableStateFlow(items.toList())
+    override suspend fun getAllSync(): List<AutoLogRuleEntity> = items.toList()
+    override suspend fun getEnabledSync(): List<AutoLogRuleEntity> = items.filter { it.isEnabled }
+    override suspend fun insert(rule: AutoLogRuleEntity): Long { items.add(rule); return rule.id }
+    override suspend fun insertAllReplace(rules: List<AutoLogRuleEntity>) { trace.add("INS_AUTO_RULES"); items.addAll(rules) }
+    override suspend fun update(rule: AutoLogRuleEntity) = Unit
+    override suspend fun deleteById(id: Long) { items.removeAll { it.id == id } }
+    override suspend fun deleteAll() { trace.add("DEL_AUTO_RULES"); items.clear() }
+}
+
+private class RecordingPendingCaptureDao(private val trace: MutableList<String>) : PendingCaptureDao {
+    val items = mutableListOf<PendingCaptureEntity>()
+    override fun observePending(): Flow<List<PendingCaptureEntity>> = MutableStateFlow(items.filter { it.status == CaptureStatus.PENDING })
+    override fun observeAll(): Flow<List<PendingCaptureEntity>> = MutableStateFlow(items.toList())
+    override suspend fun getAllSync(): List<PendingCaptureEntity> = items.toList()
+    override suspend fun getByIdSync(id: Long): PendingCaptureEntity? = items.firstOrNull { it.id == id }
+    override suspend fun findRecentByFingerprint(fingerprintHash: String, sinceMillis: Long): PendingCaptureEntity? =
+        items.firstOrNull { it.fingerprintHash == fingerprintHash && it.timestampMillis >= sinceMillis }
+    override suspend fun countByReceiptImagePath(path: String): Int = items.count { it.receiptImagePath == path }
+    override suspend fun insert(capture: PendingCaptureEntity): Long { items.add(capture); return capture.id }
+    override suspend fun insertAllReplace(captures: List<PendingCaptureEntity>) { trace.add("INS_CAPTURES"); items.addAll(captures) }
+    override suspend fun update(capture: PendingCaptureEntity) = Unit
+    override suspend fun updateStatus(id: Long, status: CaptureStatus) = Unit
+    override suspend fun deleteById(id: Long) { items.removeAll { it.id == id } }
+    override suspend fun deleteAll() { trace.add("DEL_CAPTURES"); items.clear() }
+}
+
+private class RecordingGroupDao(private val trace: MutableList<String>) : GroupDao {
+    val groups = mutableListOf<GroupEntity>()
+    val members = mutableListOf<GroupMemberEntity>()
+    val splits = mutableListOf<GroupExpenseSplitEntity>()
+    override fun observeAllWithDetails(): Flow<List<GroupWithDetails>> = MutableStateFlow(emptyList())
+    override suspend fun getAllGroupsSync(): List<GroupEntity> = groups.toList()
+    override suspend fun getAllMembersSync(): List<GroupMemberEntity> = members.toList()
+    override suspend fun getAllSplitsSync(): List<GroupExpenseSplitEntity> = splits.toList()
+    override suspend fun insertGroup(group: GroupEntity): Long { groups.add(group); return group.id }
+    override suspend fun insertAllGroupsReplace(groups: List<GroupEntity>) { trace.add("INS_GROUPS"); this.groups.addAll(groups) }
+    override suspend fun updateGroup(group: GroupEntity) = Unit
+    override suspend fun deleteGroupById(id: Long) { groups.removeAll { it.id == id } }
+    override suspend fun insertMember(member: GroupMemberEntity): Long { members.add(member); return member.id }
+    override suspend fun insertAllMembersReplace(members: List<GroupMemberEntity>) { trace.add("INS_GROUP_MEMBERS"); this.members.addAll(members) }
+    override suspend fun deleteMemberById(id: Long) { members.removeAll { it.id == id } }
+    override suspend fun updateMember(member: GroupMemberEntity) = Unit
+    override suspend fun getMembersForGroupSync(groupId: Long): List<GroupMemberEntity> = members.filter { it.groupId == groupId }
+    override suspend fun getSplitsForGroupSync(groupId: Long): List<GroupExpenseSplitEntity> = splits.filter { it.groupId == groupId }
+    override suspend fun countSplitsPaidByMember(memberId: Long): Int = splits.count { it.paidByMemberId == memberId }
+    override suspend fun markAllUnsettledInGroupSettled(groupId: Long) = Unit
+    override suspend fun markSplitIdsSettled(ids: List<Long>) = Unit
+    override suspend fun deleteSplitsByIds(ids: List<Long>) { splits.removeAll { it.id in ids } }
+    override suspend fun insertSplit(split: GroupExpenseSplitEntity): Long { splits.add(split); return split.id }
+    override suspend fun insertAllSplitsReplace(splits: List<GroupExpenseSplitEntity>) { trace.add("INS_GROUP_SPLITS"); this.splits.addAll(splits) }
+    override suspend fun updateSplit(split: GroupExpenseSplitEntity) = Unit
+    override suspend fun deleteSplitById(id: Long) { splits.removeAll { it.id == id } }
+    override suspend fun deleteAllSplits() { trace.add("DEL_GROUP_SPLITS"); splits.clear() }
+    override suspend fun deleteAllMembers() { trace.add("DEL_GROUP_MEMBERS"); members.clear() }
+    override suspend fun deleteAllGroups() { trace.add("DEL_GROUPS"); groups.clear() }
+}
+
+private class RecordingInvestmentHoldingDao(private val trace: MutableList<String>) : InvestmentHoldingDao {
+    val items = mutableListOf<InvestmentHoldingEntity>()
+    override fun observeAll(): Flow<List<InvestmentHoldingEntity>> = MutableStateFlow(items.toList())
+    override suspend fun getAllSync(): List<InvestmentHoldingEntity> = items.toList()
+    override suspend fun insert(holding: InvestmentHoldingEntity): Long { items.add(holding); return holding.id }
+    override suspend fun insertAllReplace(holdings: List<InvestmentHoldingEntity>) { trace.add("INS_HOLDINGS"); items.addAll(holdings) }
+    override suspend fun update(holding: InvestmentHoldingEntity) = Unit
+    override suspend fun deleteById(id: Long) { items.removeAll { it.id == id } }
+    override suspend fun deleteAll() { trace.add("DEL_HOLDINGS"); items.clear() }
 }

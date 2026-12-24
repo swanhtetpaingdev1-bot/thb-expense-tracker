@@ -41,8 +41,12 @@ import com.expensetracker.app.ui.AppViewModel
 import com.expensetracker.app.ui.screens.addedit.AddEditTransactionScreen
 import com.expensetracker.app.ui.screens.capture.AutoLogSettingsScreen
 import com.expensetracker.app.ui.screens.capture.CaptureScreen
+import com.expensetracker.app.ui.screens.home.CatchUpWeekScreen
 import com.expensetracker.app.ui.screens.home.HomeScreen
+import com.expensetracker.app.ui.screens.home.PowerScoreScreen
 import com.expensetracker.app.ui.screens.plan.BudgetsScreen
+import com.expensetracker.app.ui.screens.plan.FiNetWorthScreen
+import com.expensetracker.app.ui.screens.plan.GroupsScreen
 import com.expensetracker.app.ui.screens.plan.LoansScreen
 import com.expensetracker.app.ui.screens.plan.PlanningHubScreen
 import com.expensetracker.app.ui.screens.plan.RecurringScreen
@@ -56,6 +60,7 @@ import com.expensetracker.app.ui.screens.settings.ManagePayeesScreen
 import com.expensetracker.app.ui.screens.settings.SettingsScreen
 import com.expensetracker.app.ui.screens.transactions.TransactionsScreen
 import com.expensetracker.app.ui.theme.ExpenseTrackerTheme
+import java.time.LocalDate
 
 private enum class MainTab(val label: String) {
     HOME("Home"),
@@ -70,6 +75,8 @@ private enum class OverlayRoute {
     ADD_EDIT,
     CAPTURE,
     AUTO_LOG_SETTINGS,
+    CATCH_UP_WEEK,
+    POWER_SCORE,
     MANAGE_CATEGORIES,
     MANAGE_ACCOUNTS,
     MANAGE_PAYEES,
@@ -79,6 +86,8 @@ private enum class OverlayRoute {
     SAVINGS_GOALS,
     LOANS,
     TRIPS,
+    GROUPS,
+    FI_NET_WORTH,
 }
 
 private data class IncomingSharePayload(
@@ -111,6 +120,8 @@ class MainActivity : ComponentActivity() {
                 var overlayRoute by rememberSaveable { mutableStateOf(OverlayRoute.NONE) }
                 var editingTxId by rememberSaveable { mutableStateOf<Long?>(null) }
                 var editingCaptureId by rememberSaveable { mutableStateOf<Long?>(null) }
+                var initialAddDateEpochDay by rememberSaveable { mutableStateOf<Long?>(null) }
+                var addEditReturnRoute by rememberSaveable { mutableStateOf(OverlayRoute.NONE) }
                 var captureStatusBanner by rememberSaveable { mutableStateOf<String?>(null) }
 
                 val incomingShare by pendingShareState
@@ -178,10 +189,19 @@ class MainActivity : ComponentActivity() {
                             editingCaptureId = null
                             overlayRoute = OverlayRoute.CAPTURE
                         }
+                        overlayRoute == OverlayRoute.ADD_EDIT && addEditReturnRoute != OverlayRoute.NONE -> {
+                            val target = addEditReturnRoute
+                            editingTxId = null
+                            initialAddDateEpochDay = null
+                            addEditReturnRoute = OverlayRoute.NONE
+                            overlayRoute = target
+                        }
                         overlayRoute != OverlayRoute.NONE -> {
                             overlayRoute = OverlayRoute.NONE
                             editingTxId = null
                             editingCaptureId = null
+                            initialAddDateEpochDay = null
+                            addEditReturnRoute = OverlayRoute.NONE
                             captureStatusBanner = null
                         }
                         currentTab != MainTab.HOME -> currentTab = MainTab.HOME
@@ -199,6 +219,7 @@ class MainActivity : ComponentActivity() {
                         AddEditTransactionScreen(
                             editing = editingDetail,
                             draftCapture = draftCapture,
+                            initialDate = initialAddDateEpochDay?.let { LocalDate.ofEpochDay(it) },
                             accounts = uiState.accountsWithBalances.map { it.account },
                             defaultAccountId = prefs.lastUsedAccountId,
                             categories = uiState.categories,
@@ -212,9 +233,16 @@ class MainActivity : ComponentActivity() {
                             fxRatesByPairKey = uiState.fxRatesByPairKey,
                             onBack = {
                                 val cameFromCapture = editingCaptureId != null
+                                val returnTarget = addEditReturnRoute
                                 editingTxId = null
                                 editingCaptureId = null
-                                overlayRoute = if (cameFromCapture) OverlayRoute.CAPTURE else OverlayRoute.NONE
+                                initialAddDateEpochDay = null
+                                addEditReturnRoute = OverlayRoute.NONE
+                                overlayRoute = when {
+                                    cameFromCapture -> OverlayRoute.CAPTURE
+                                    returnTarget != OverlayRoute.NONE -> returnTarget
+                                    else -> OverlayRoute.NONE
+                                }
                             },
                             onCreateCategory = viewModel::createCategory,
                             onCreateTag = viewModel::createTag,
@@ -380,6 +408,51 @@ class MainActivity : ComponentActivity() {
                         },
                     )
 
+                    OverlayRoute.CATCH_UP_WEEK -> CatchUpWeekScreen(
+                        uiState = uiState,
+                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onAddForDate = { date ->
+                            editingTxId = null
+                            editingCaptureId = null
+                            initialAddDateEpochDay = date.toEpochDay()
+                            addEditReturnRoute = OverlayRoute.CATCH_UP_WEEK
+                            overlayRoute = OverlayRoute.ADD_EDIT
+                        },
+                        onToggleNothingSpent = viewModel::toggleNothingSpentForDate,
+                    )
+
+                    OverlayRoute.POWER_SCORE -> PowerScoreScreen(
+                        uiState = uiState,
+                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onOpenCatchUpWeek = { overlayRoute = OverlayRoute.CATCH_UP_WEEK },
+                    )
+
+                    OverlayRoute.GROUPS -> GroupsScreen(
+                        uiState = uiState,
+                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onCreateGroup = viewModel::createGroup,
+                        onToggleArchiveGroup = viewModel::toggleArchiveGroup,
+                        onDeleteGroup = viewModel::deleteGroup,
+                        onAddMember = viewModel::addGroupMember,
+                        onRenameMember = viewModel::renameGroupMember,
+                        onSetSelfMember = viewModel::setGroupSelfMember,
+                        onDeleteMember = viewModel::deleteGroupMember,
+                        onLogSharedBill = viewModel::logSharedBill,
+                        onMarkBillSettled = viewModel::markGroupBillSettled,
+                        onMarkTransferSettled = viewModel::markGroupTransferSettled,
+                        onDeleteBill = viewModel::deleteGroupBill,
+                    )
+
+                    OverlayRoute.FI_NET_WORTH -> FiNetWorthScreen(
+                        uiState = uiState,
+                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onOpenFxRates = { overlayRoute = OverlayRoute.FX_RATES },
+                        onSetIncludeLoans = viewModel::setFiIncludeLoansInNetWorth,
+                        onSaveFiAssumptions = viewModel::setFiAssumptions,
+                        onSaveHolding = viewModel::saveInvestmentHolding,
+                        onDeleteHolding = viewModel::deleteInvestmentHolding,
+                    )
+
                     OverlayRoute.NONE -> Scaffold(
                         contentWindowInsets = WindowInsets(0, 0, 0, 0),
                         bottomBar = {
@@ -464,9 +537,13 @@ class MainActivity : ComponentActivity() {
                                     onOpenSettings = { currentTab = MainTab.SETTINGS },
                                     onOpenBudgets = { overlayRoute = OverlayRoute.BUDGETS },
                                     onOpenCapture = { overlayRoute = OverlayRoute.CAPTURE },
+                                    onOpenPowerScore = { overlayRoute = OverlayRoute.POWER_SCORE },
+                                    onOpenCatchUpWeek = { overlayRoute = OverlayRoute.CATCH_UP_WEEK },
                                     onAddTransaction = {
                                         editingTxId = null
                                         editingCaptureId = null
+                                        initialAddDateEpochDay = null
+                                        addEditReturnRoute = OverlayRoute.NONE
                                         overlayRoute = OverlayRoute.ADD_EDIT
                                     },
                                     onEditTransaction = { detail ->
@@ -486,8 +563,11 @@ class MainActivity : ComponentActivity() {
                                     onAddTransaction = {
                                         editingTxId = null
                                         editingCaptureId = null
+                                        initialAddDateEpochDay = null
+                                        addEditReturnRoute = OverlayRoute.NONE
                                         overlayRoute = OverlayRoute.ADD_EDIT
                                     },
+                                    onOpenCatchUpWeek = { overlayRoute = OverlayRoute.CATCH_UP_WEEK },
                                     onEditTransaction = { detail ->
                                         editingTxId = detail.transaction.id
                                         editingCaptureId = null
@@ -510,6 +590,9 @@ class MainActivity : ComponentActivity() {
                                     onOpenLoans = { overlayRoute = OverlayRoute.LOANS },
                                     onOpenAccountsAndPots = { overlayRoute = OverlayRoute.MANAGE_ACCOUNTS },
                                     onOpenTrips = { overlayRoute = OverlayRoute.TRIPS },
+                                    onOpenGroups = { overlayRoute = OverlayRoute.GROUPS },
+                                    onOpenFiNetWorth = { overlayRoute = OverlayRoute.FI_NET_WORTH },
+                                    onOpenCatchUpWeek = { overlayRoute = OverlayRoute.CATCH_UP_WEEK },
                                 )
 
                                 MainTab.REPORTS -> ReportsScreen(
@@ -524,6 +607,7 @@ class MainActivity : ComponentActivity() {
                                         viewModel.exportPdfReportToUri(uri, useCurrentReportPeriod = true, onResult = onResult)
                                     },
                                     onAskLocalFinance = viewModel::askLocalFinance,
+                                    onOpenFiNetWorth = { overlayRoute = OverlayRoute.FI_NET_WORTH },
                                 )
 
                                 MainTab.SETTINGS -> SettingsScreen(

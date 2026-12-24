@@ -48,6 +48,9 @@ fun PlanningHubScreen(
     onOpenLoans: () -> Unit,
     onOpenAccountsAndPots: () -> Unit,
     onOpenTrips: () -> Unit,
+    onOpenGroups: () -> Unit,
+    onOpenFiNetWorth: () -> Unit,
+    onOpenCatchUpWeek: () -> Unit,
 ) {
     val activeBudgets = uiState.budgetStatuses.filter { !it.budget.isArchived }
     val over80Count = activeBudgets.count { it.percentUsed >= 80 }
@@ -60,6 +63,7 @@ fun PlanningHubScreen(
     val totalPotBalance = pots.sumOf { it.currentBalanceMinor }
     val activeTrips = uiState.tripSummaries.filter { it.trip.isActive }
     val totalActiveTripSpend = activeTrips.sumOf { it.primaryNetSpendMinor }
+    val activeGroups = uiState.groupSummaries.filter { !it.groupWithDetails.group.isArchived }
 
     val activeLoans = uiState.loanSummaries.filter { !it.loanWithPayments.loan.isClosed }
     val lentRemaining = activeLoans
@@ -169,6 +173,52 @@ fun PlanningHubScreen(
                         "Dual-currency totals"
                     },
                     onClick = onOpenTrips,
+                )
+            }
+
+            item(key = "groups") {
+                PlanToolCard(
+                    iconRes = R.drawable.ic_split,
+                    accent = Color(0xFF7C3AED),
+                    title = "Group Expenses",
+                    subtitle = if (activeGroups.isEmpty()) {
+                        "Offline flatmate/trip bill splitting & settlements"
+                    } else {
+                        "${activeGroups.size} active group(s) · Who owes whom"
+                    },
+                    metric = if (activeGroups.isNotEmpty()) {
+                        val totalUnsettled = activeGroups.sumOf { it.totalUnsettledMinor }
+                        MoneyFormatter.format(totalUnsettled, uiState.formatConfig)
+                    } else {
+                        "100% local"
+                    },
+                    onClick = onOpenGroups,
+                )
+            }
+
+            item(key = "fi_net_worth") {
+                PlanToolCard(
+                    iconRes = R.drawable.ic_investment,
+                    accent = Color(0xFF0F766E),
+                    title = "Path to FI & Net Worth",
+                    subtitle = "${uiState.investmentHoldings.size} holding(s) · FI & Coast FI estimates",
+                    metric = MoneyFormatter.format(uiState.netWorthSummary.totalNetWorthMinor, uiState.formatConfig),
+                    onClick = onOpenFiNetWorth,
+                )
+            }
+
+            item(key = "catchup_week") {
+                PlanToolCard(
+                    iconRes = R.drawable.ic_streak,
+                    accent = Color(0xFFEA580C),
+                    title = "Catch-up Week",
+                    subtitle = if (uiState.unloggedRecentDaysCount > 0) {
+                        "${uiState.unloggedRecentDaysCount} unlogged day(s) in the last 7 days"
+                    } else {
+                        "All 7 recent days checked in"
+                    },
+                    metric = "Power ${uiState.powerScoreSummary.score} · ${uiState.powerScoreSummary.level.label}",
+                    onClick = onOpenCatchUpWeek,
                 )
             }
         }

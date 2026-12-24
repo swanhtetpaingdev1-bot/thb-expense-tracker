@@ -121,6 +121,17 @@ class AppContainer private constructor(context: Context) {
         onCleanupReceiptFile = cleanupOrphanedReceipt,
     )
 
+    val groupRepository: GroupRepository = GroupRepository(
+        groupDao = database.groupDao(),
+        transactionRepository = transactionRepository,
+        runInTransaction = runInDbTransaction,
+        onWidgetRefresh = refreshWidgets,
+    )
+
+    val investmentHoldingRepository: InvestmentHoldingRepository = InvestmentHoldingRepository(
+        investmentHoldingDao = database.investmentHoldingDao(),
+    )
+
     val backupRepository: BackupRepository = BackupRepository(
         accountDao = database.accountDao(),
         categoryDao = database.categoryDao(),
