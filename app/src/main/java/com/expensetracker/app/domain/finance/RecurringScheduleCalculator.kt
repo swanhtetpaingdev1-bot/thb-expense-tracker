@@ -28,7 +28,7 @@ object RecurringScheduleCalculator {
     }
 
     /**
-     * Generates all due occurrence dates in [startDate..upToInclusive], respecting optional [endDate].
+     * Generates all due occurrence dates from [startDate] through [upToInclusive], respecting optional [endDate].
      */
     fun generateDueDates(
         startDate: LocalDate,
