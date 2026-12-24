@@ -4,14 +4,6 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- Android 11+ package visibility for listing installed banking/wallet apps without QUERY_ALL_PACKAGES -->
-    <queries>
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.LAUNCHER" />
-        </intent>
-    </queries>
-
     <application
         android:name=".ExpenseTrackerApp"
         android:allowBackup="true"
@@ -52,17 +44,6 @@
             android:taskAffinity=""
             android:theme="@style/Theme.ExpenseTracker.Transparent"
             android:windowSoftInputMode="adjustResize|stateVisible" />
-
-        <!-- Opt-in local Notification Listener for bank/wallet alert auto-logging -->
-        <service
-            android:name=".service.PaymentNotificationListenerService"
-            android:exported="true"
-            android:label="@string/app_name"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
 
         <receiver
             android:name=".widget.ExpenseWidgetReceiver"

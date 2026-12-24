@@ -171,7 +171,7 @@ fun CaptureScreen(
                 },
                 actions = {
                     IconButton(onClick = onOpenAutoLogSettings) {
-                        Icon(Icons.Default.Settings, contentDescription = "Auto-Log Settings")
+                        Icon(Icons.Default.Settings, contentDescription = "Capture Rules & Parser")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
@@ -223,9 +223,7 @@ fun CaptureScreen(
                         ) {
                             Text("Paste Alert or Scan Receipt", style = MaterialTheme.typography.titleMedium)
                             TextButton(onClick = onOpenAutoLogSettings) {
-                                Text(
-                                    if (uiState.preferences.notificationAutoLogEnabled) "Auto-Log: ON" else "Auto-Log: OFF",
-                                )
+                                Text("Rules (${uiState.autoLogRules.size})")
                             }
                         }
 

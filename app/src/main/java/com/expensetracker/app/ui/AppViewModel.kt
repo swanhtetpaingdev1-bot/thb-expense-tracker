@@ -653,14 +653,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { container.captureRepository.deleteAutoLogRule(ruleId) }
     }
 
-    fun setNotificationAutoLogEnabled(enabled: Boolean) {
-        viewModelScope.launch { container.preferencesRepository.setNotificationAutoLogEnabled(enabled) }
-    }
-
-    fun toggleWatchedPackage(packageName: String) {
-        viewModelScope.launch { container.preferencesRepository.toggleWatchedPackage(packageName) }
-    }
-
     fun setDuplicateWindowMinutes(minutes: Int) {
         viewModelScope.launch { container.preferencesRepository.setDuplicateWindowMinutes(minutes) }
     }

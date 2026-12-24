@@ -284,8 +284,6 @@ class MainActivity : ComponentActivity() {
                     OverlayRoute.AUTO_LOG_SETTINGS -> AutoLogSettingsScreen(
                         uiState = uiState,
                         onBack = { overlayRoute = OverlayRoute.CAPTURE },
-                        onSetAutoLogEnabled = viewModel::setNotificationAutoLogEnabled,
-                        onToggleWatchedPackage = viewModel::toggleWatchedPackage,
                         onSetDuplicateWindowMinutes = viewModel::setDuplicateWindowMinutes,
                         onSaveRule = viewModel::saveAutoLogRule,
                         onToggleRuleEnabled = viewModel::toggleAutoLogRuleEnabled,

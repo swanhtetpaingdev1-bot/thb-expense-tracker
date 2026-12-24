@@ -232,9 +232,9 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                     SettingsActionRow(
-                        iconRes = R.drawable.ic_notification,
-                        title = "Notification Auto-Log & Rules",
-                        subtitle = "${if (prefs.notificationAutoLogEnabled) "Enabled" else "Off"} · ${prefs.watchedPackages.size} watched app(s) · ${uiState.autoLogRules.size} rule(s)",
+                        iconRes = R.drawable.ic_paste,
+                        title = "Capture Rules & Parser",
+                        subtitle = "${uiState.autoLogRules.size} merchant rule(s) · Duplicate window ±${prefs.duplicateWindowMinutes}m · Test parser",
                         onClick = onOpenAutoLogSettings,
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
