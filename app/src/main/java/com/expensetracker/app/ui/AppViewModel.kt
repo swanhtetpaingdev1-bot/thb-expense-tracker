@@ -7,8 +7,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.expensetracker.app.data.local.entity.AccountEntity
 import com.expensetracker.app.data.local.entity.AccountType
+import com.expensetracker.app.data.local.entity.AutoLogAction
+import com.expensetracker.app.data.local.entity.AutoLogRuleEntity
 import com.expensetracker.app.data.local.entity.BudgetEntity
 import com.expensetracker.app.data.local.entity.BudgetPeriodType
+import com.expensetracker.app.data.local.entity.CaptureSource
 import com.expensetracker.app.data.local.entity.CategoryEntity
 import com.expensetracker.app.data.local.entity.CategoryType
 import com.expensetracker.app.data.local.entity.FxRateCacheEntity
@@ -16,6 +19,7 @@ import com.expensetracker.app.data.local.entity.LoanEntity
 import com.expensetracker.app.data.local.entity.LoanKind
 import com.expensetracker.app.data.local.entity.LoanWithPayments
 import com.expensetracker.app.data.local.entity.MoneyBucket
+import com.expensetracker.app.data.local.entity.PendingCaptureEntity
 import com.expensetracker.app.data.local.entity.RecurringFrequency
 import com.expensetracker.app.data.local.entity.RecurringRuleEntity
 import com.expensetracker.app.data.local.entity.SavingsGoalEntity
@@ -33,11 +37,18 @@ import com.expensetracker.app.data.repository.AccountWithBalance
 import com.expensetracker.app.data.repository.AppContainer
 import com.expensetracker.app.data.repository.BackupRepository
 import com.expensetracker.app.data.repository.BackupRestoreStats
+import com.expensetracker.app.data.repository.CaptureIngestResult
 import com.expensetracker.app.data.repository.CsvColumnMapping
 import com.expensetracker.app.data.repository.CsvPreview
+import com.expensetracker.app.data.repository.ReceiptLineDraft
 import com.expensetracker.app.data.repository.SmartSuggestion
 import com.expensetracker.app.data.repository.SplitDraft
 import com.expensetracker.app.data.repository.StreakSummary
+import com.expensetracker.app.domain.capture.LocalAskAnswer
+import com.expensetracker.app.domain.capture.LocalAskEngine
+import com.expensetracker.app.domain.capture.ReceiptOcrProcessor
+import com.expensetracker.app.domain.capture.ReceiptOcrResult
+import com.expensetracker.app.domain.capture.ReceiptStorageHelper
 import com.expensetracker.app.domain.export.PdfReportExporter
 import com.expensetracker.app.domain.finance.BudgetCalculator
 import com.expensetracker.app.domain.finance.BudgetStatus
@@ -74,6 +85,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.math.BigDecimal
 import java.time.Clock
 import java.time.LocalDate
@@ -123,6 +135,9 @@ data class AppUiState(
     val tripSummaries: List<TripSummary> = emptyList(),
     val payeeSummaries: List<PayeeSummary> = emptyList(),
     val reportInsights: ReportsInsights = ReportsInsights(),
+    // Phase 3A Capture & Auto-Log state
+    val pendingCaptures: List<PendingCaptureEntity> = emptyList(),
+    val autoLogRules: List<AutoLogRuleEntity> = emptyList(),
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -171,6 +186,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private data class TravelFxData(
         val trips: List<TripEntity>,
         val fxRates: List<FxRateCacheEntity>,
+        val pendingCaptures: List<PendingCaptureEntity>,
+        val autoLogRules: List<AutoLogRuleEntity>,
     )
 
     private val coreFlow = combine(
@@ -204,8 +221,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val travelFxFlow = combine(
         container.tripRepository.observeTrips(),
         container.fxRateRepository.observeRates(),
-    ) { trips, fx ->
-        TravelFxData(trips, fx)
+        container.captureRepository.observePendingCaptures(),
+        container.captureRepository.observeAutoLogRules(),
+    ) { trips, fx, pendingCaptures, autoLogRules ->
+        TravelFxData(trips, fx, pendingCaptures, autoLogRules)
     }
 
     private val periodFlow = combine(activeDate, homeParams, reportParams) { date, hParams, rParams ->
@@ -372,6 +391,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             tripSummaries = tripSummaries,
             payeeSummaries = payeeSummaries,
             reportInsights = reportInsights,
+            pendingCaptures = travelFx.pendingCaptures,
+            autoLogRules = travelFx.autoLogRules,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -446,6 +467,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         originalAmountMinor: Long? = null,
         exchangeRate: Double? = null,
         tripId: Long? = null,
+        receiptImagePath: String? = null,
+        receiptLineItems: List<ReceiptLineDraft> = emptyList(),
+        approveCaptureId: Long? = null,
         onResult: (Result<Long>) -> Unit,
     ) {
         viewModelScope.launch {
@@ -476,17 +500,169 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 originalAmountMinor = originalAmountMinor,
                 exchangeRate = exchangeRate,
                 tripId = tripId,
+                receiptImagePath = receiptImagePath,
+                receiptLineItems = receiptLineItems,
             )
+            if (result.isSuccess && approveCaptureId != null) {
+                container.captureRepository.markCaptureApprovedAfterEdit(approveCaptureId)
+            }
             onResult(result)
         }
     }
 
-    fun deleteTransaction(detail: TransactionWithDetails) {
-        viewModelScope.launch { container.transactionRepository.deleteTransaction(detail) }
+    fun deleteTransaction(detail: TransactionWithDetails, deleteReceiptFile: Boolean = true) {
+        viewModelScope.launch { container.transactionRepository.deleteTransaction(detail, deleteReceiptFile) }
     }
 
     fun restoreTransaction(detail: TransactionWithDetails) {
         viewModelScope.launch { container.transactionRepository.restoreTransaction(detail) }
+    }
+
+    // --- Phase 3A Actions: Capture, Notification Auto-Log, Receipt OCR & Local Ask ---
+
+    fun askLocalFinance(query: String): LocalAskAnswer {
+        val snap = uiState.value
+        return LocalAskEngine.answer(
+            query = query,
+            transactions = snap.allTransactions,
+            categoriesById = snap.categoriesById,
+            formatConfig = snap.formatConfig,
+            today = activeDate.value,
+        )
+    }
+
+    fun ingestPastedOrSharedText(
+        rawText: String,
+        source: CaptureSource,
+        onResult: (CaptureIngestResult) -> Unit,
+    ) {
+        viewModelScope.launch {
+            container.ensureSeeded()
+            onResult(container.captureRepository.ingestText(rawText = rawText, source = source))
+        }
+    }
+
+    fun importAndScanReceiptUri(
+        sourceUri: Uri,
+        tempCameraFile: File? = null,
+        source: CaptureSource = CaptureSource.RECEIPT,
+        queueCapture: Boolean = false,
+        onResult: (Result<Pair<String, ReceiptOcrResult?>>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val importRes = ReceiptStorageHelper.importAndCompressReceipt(
+                context = app,
+                sourceUri = sourceUri,
+                tempCameraFileToDelete = tempCameraFile,
+            )
+            val relativePath = importRes.getOrElse { err ->
+                onResult(Result.failure(err))
+                return@launch
+            }
+            val file = ReceiptStorageHelper.resolveReceiptFile(app, relativePath)
+            val ocrResult = if (file != null) {
+                ReceiptOcrProcessor.recognizeFile(app, file).getOrNull()
+            } else {
+                null
+            }
+            if (queueCapture) {
+                container.ensureSeeded()
+                container.captureRepository.queueReceiptCapture(
+                    receiptImagePath = relativePath,
+                    ocrResult = ocrResult,
+                    source = source,
+                )
+            }
+            onResult(Result.success(relativePath to ocrResult))
+        }
+    }
+
+    fun scanExistingReceipt(
+        relativePath: String,
+        onResult: (Result<ReceiptOcrResult>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val file = ReceiptStorageHelper.resolveReceiptFile(app, relativePath)
+            if (file == null) {
+                onResult(Result.failure(IllegalStateException("Receipt image file is not available on this device")))
+                return@launch
+            }
+            onResult(ReceiptOcrProcessor.recognizeFile(app, file))
+        }
+    }
+
+    fun approvePendingCapture(
+        capture: PendingCaptureEntity,
+        onResult: (Result<Long>) -> Unit,
+    ) {
+        viewModelScope.launch { onResult(container.captureRepository.approveCapture(capture)) }
+    }
+
+    fun mergePendingCaptureAsDuplicate(
+        capture: PendingCaptureEntity,
+        onResult: (Result<Unit>) -> Unit,
+    ) {
+        viewModelScope.launch { onResult(container.captureRepository.mergeCaptureAsDuplicate(capture)) }
+    }
+
+    fun ignorePendingCapture(capture: PendingCaptureEntity) {
+        viewModelScope.launch { container.captureRepository.ignoreCapture(capture) }
+    }
+
+    fun neverAutoLogMerchant(
+        capture: PendingCaptureEntity,
+        onResult: (Result<AutoLogRuleEntity>) -> Unit,
+    ) {
+        viewModelScope.launch { onResult(container.captureRepository.neverAutoLogMerchant(capture)) }
+    }
+
+    fun saveAutoLogRule(
+        existingId: Long = 0L,
+        packageName: String?,
+        merchantPattern: String,
+        action: AutoLogAction,
+        defaultCategoryId: Long?,
+        defaultSubCategoryId: Long? = null,
+        defaultAccountId: Long?,
+        isEnabled: Boolean = true,
+        onResult: (Result<AutoLogRuleEntity>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            onResult(
+                container.captureRepository.saveAutoLogRule(
+                    existingId = existingId,
+                    packageName = packageName,
+                    merchantPattern = merchantPattern,
+                    action = action,
+                    defaultCategoryId = defaultCategoryId,
+                    defaultSubCategoryId = defaultSubCategoryId,
+                    defaultAccountId = defaultAccountId,
+                    isEnabled = isEnabled,
+                ),
+            )
+        }
+    }
+
+    fun toggleAutoLogRuleEnabled(rule: AutoLogRuleEntity, enabled: Boolean) {
+        viewModelScope.launch { container.captureRepository.toggleRuleEnabled(rule, enabled) }
+    }
+
+    fun deleteAutoLogRule(ruleId: Long) {
+        viewModelScope.launch { container.captureRepository.deleteAutoLogRule(ruleId) }
+    }
+
+    fun setNotificationAutoLogEnabled(enabled: Boolean) {
+        viewModelScope.launch { container.preferencesRepository.setNotificationAutoLogEnabled(enabled) }
+    }
+
+    fun toggleWatchedPackage(packageName: String) {
+        viewModelScope.launch { container.preferencesRepository.toggleWatchedPackage(packageName) }
+    }
+
+    fun setDuplicateWindowMinutes(minutes: Int) {
+        viewModelScope.launch { container.preferencesRepository.setDuplicateWindowMinutes(minutes) }
     }
 
     fun createTag(name: String, onResult: (Result<TagEntity>) -> Unit) {

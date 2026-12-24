@@ -1,5 +1,7 @@
 package com.expensetracker.app
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -19,6 +21,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -26,13 +29,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.expensetracker.app.data.local.entity.CaptureSource
+import com.expensetracker.app.data.repository.CaptureIngestResult
 import com.expensetracker.app.ui.AppViewModel
 import com.expensetracker.app.ui.screens.addedit.AddEditTransactionScreen
+import com.expensetracker.app.ui.screens.capture.AutoLogSettingsScreen
+import com.expensetracker.app.ui.screens.capture.CaptureScreen
 import com.expensetracker.app.ui.screens.home.HomeScreen
 import com.expensetracker.app.ui.screens.plan.BudgetsScreen
 import com.expensetracker.app.ui.screens.plan.LoansScreen
@@ -60,6 +68,8 @@ private enum class MainTab(val label: String) {
 private enum class OverlayRoute {
     NONE,
     ADD_EDIT,
+    CAPTURE,
+    AUTO_LOG_SETTINGS,
     MANAGE_CATEGORIES,
     MANAGE_ACCOUNTS,
     MANAGE_PAYEES,
@@ -71,10 +81,20 @@ private enum class OverlayRoute {
     TRIPS,
 }
 
+private data class IncomingSharePayload(
+    val id: Long,
+    val sharedText: String? = null,
+    val sharedImageUri: Uri? = null,
+)
+
 class MainActivity : ComponentActivity() {
+    private val pendingShareState = mutableStateOf<IncomingSharePayload?>(null)
+    private var shareSequence = 0L
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleIncomingIntent(intent)
 
         setContent {
             val viewModel: AppViewModel = viewModel()
@@ -90,6 +110,56 @@ class MainActivity : ComponentActivity() {
                 var currentTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
                 var overlayRoute by rememberSaveable { mutableStateOf(OverlayRoute.NONE) }
                 var editingTxId by rememberSaveable { mutableStateOf<Long?>(null) }
+                var editingCaptureId by rememberSaveable { mutableStateOf<Long?>(null) }
+                var captureStatusBanner by rememberSaveable { mutableStateOf<String?>(null) }
+
+                val incomingShare by pendingShareState
+                LaunchedEffect(incomingShare?.id) {
+                    val payload = incomingShare ?: return@LaunchedEffect
+                    pendingShareState.value = null
+                    when {
+                        payload.sharedImageUri != null -> {
+                            captureStatusBanner = "Scanning shared receipt image on-device…"
+                            overlayRoute = OverlayRoute.CAPTURE
+                            viewModel.importAndScanReceiptUri(
+                                sourceUri = payload.sharedImageUri,
+                                tempCameraFile = null,
+                                source = CaptureSource.SHARE,
+                                queueCapture = true,
+                            ) { res ->
+                                captureStatusBanner = res.fold(
+                                    onSuccess = { (_, ocr) ->
+                                        if (ocr?.totalMinor != null) {
+                                            "Shared receipt scanned & added to Review Queue."
+                                        } else {
+                                            "Shared receipt saved to Review Queue — tap Edit to enter amount."
+                                        }
+                                    },
+                                    onFailure = { err -> "Could not read shared image: ${err.message}" },
+                                )
+                            }
+                        }
+                        !payload.sharedText.isNullOrBlank() -> {
+                            overlayRoute = OverlayRoute.CAPTURE
+                            viewModel.ingestPastedOrSharedText(
+                                rawText = payload.sharedText,
+                                source = CaptureSource.SHARE,
+                            ) { res ->
+                                captureStatusBanner = when (res) {
+                                    CaptureIngestResult.IgnoredUnparseable -> "Shared text had no recognizable amount — edit or paste below."
+                                    CaptureIngestResult.IgnoredDuplicateNotification -> "Shared alert was already captured recently."
+                                    is CaptureIngestResult.SkippedByRule -> "Skipped by \"Don't auto-log\" rule (${res.pattern})."
+                                    is CaptureIngestResult.AutoLogged -> "Auto-logged shared transaction."
+                                    is CaptureIngestResult.Queued -> if (res.isPossibleDuplicate) {
+                                        "Shared alert queued (possible duplicate flagged)."
+                                    } else {
+                                        "Shared alert parsed & added to Review Queue."
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
 
                 DisposableEffect(lifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
@@ -103,9 +173,16 @@ class MainActivity : ComponentActivity() {
 
                 BackHandler(enabled = overlayRoute != OverlayRoute.NONE || currentTab != MainTab.HOME) {
                     when {
+                        overlayRoute == OverlayRoute.AUTO_LOG_SETTINGS -> overlayRoute = OverlayRoute.CAPTURE
+                        overlayRoute == OverlayRoute.ADD_EDIT && editingCaptureId != null -> {
+                            editingCaptureId = null
+                            overlayRoute = OverlayRoute.CAPTURE
+                        }
                         overlayRoute != OverlayRoute.NONE -> {
                             overlayRoute = OverlayRoute.NONE
                             editingTxId = null
+                            editingCaptureId = null
+                            captureStatusBanner = null
                         }
                         currentTab != MainTab.HOME -> currentTab = MainTab.HOME
                     }
@@ -116,8 +193,12 @@ class MainActivity : ComponentActivity() {
                         val editingDetail = editingTxId?.let { id ->
                             uiState.allTransactions.firstOrNull { it.transaction.id == id }
                         }
+                        val draftCapture = editingCaptureId?.let { cid ->
+                            uiState.pendingCaptures.firstOrNull { it.id == cid }
+                        }
                         AddEditTransactionScreen(
                             editing = editingDetail,
+                            draftCapture = draftCapture,
                             accounts = uiState.accountsWithBalances.map { it.account },
                             defaultAccountId = prefs.lastUsedAccountId,
                             categories = uiState.categories,
@@ -130,12 +211,16 @@ class MainActivity : ComponentActivity() {
                             trips = uiState.tripSummaries.map { it.trip },
                             fxRatesByPairKey = uiState.fxRatesByPairKey,
                             onBack = {
-                                overlayRoute = OverlayRoute.NONE
+                                val cameFromCapture = editingCaptureId != null
                                 editingTxId = null
+                                editingCaptureId = null
+                                overlayRoute = if (cameFromCapture) OverlayRoute.CAPTURE else OverlayRoute.NONE
                             },
                             onCreateCategory = viewModel::createCategory,
                             onCreateTag = viewModel::createTag,
-                            onSave = { existingId, prevTs, type, amountMinor, accountId, toAccountId, categoryId, subCategoryId, refundForCatId, payee, note, ts, hasTime, isSplit, splits, tagIds, transferFeeMinor, origCur, origAmt, fxRate, tripId, onResult ->
+                            onImportAndScanReceipt = viewModel::importAndScanReceiptUri,
+                            onScanExistingReceipt = viewModel::scanExistingReceipt,
+                            onSave = { existingId, prevTs, type, amountMinor, accountId, toAccountId, categoryId, subCategoryId, refundForCatId, payee, note, ts, hasTime, isSplit, splits, tagIds, transferFeeMinor, origCur, origAmt, fxRate, tripId, receiptPath, receiptLines, approveCapId, onResult ->
                                 viewModel.saveTransaction(
                                     existingId = existingId,
                                     previousTimestampMillis = prevTs,
@@ -158,18 +243,54 @@ class MainActivity : ComponentActivity() {
                                     originalAmountMinor = origAmt,
                                     exchangeRate = fxRate,
                                     tripId = tripId,
+                                    receiptImagePath = receiptPath,
+                                    receiptLineItems = receiptLines,
+                                    approveCaptureId = approveCapId,
                                     onResult = onResult,
                                 )
                             },
                             onDelete = editingDetail?.let { detail ->
                                 {
-                                    viewModel.deleteTransaction(detail)
+                                    viewModel.deleteTransaction(detail, deleteReceiptFile = true)
                                     overlayRoute = OverlayRoute.NONE
                                     editingTxId = null
                                 }
                             },
                         )
                     }
+
+                    OverlayRoute.CAPTURE -> CaptureScreen(
+                        uiState = uiState,
+                        initialStatusBanner = captureStatusBanner,
+                        onBack = {
+                            captureStatusBanner = null
+                            overlayRoute = OverlayRoute.NONE
+                        },
+                        onOpenAutoLogSettings = { overlayRoute = OverlayRoute.AUTO_LOG_SETTINGS },
+                        onAskLocalFinance = viewModel::askLocalFinance,
+                        onIngestPastedText = viewModel::ingestPastedOrSharedText,
+                        onImportAndScanReceipt = viewModel::importAndScanReceiptUri,
+                        onApproveCapture = viewModel::approvePendingCapture,
+                        onEditCapture = { cap ->
+                            editingTxId = null
+                            editingCaptureId = cap.id
+                            overlayRoute = OverlayRoute.ADD_EDIT
+                        },
+                        onMergeDuplicate = viewModel::mergePendingCaptureAsDuplicate,
+                        onIgnoreCapture = viewModel::ignorePendingCapture,
+                        onNeverAutoLogMerchant = viewModel::neverAutoLogMerchant,
+                    )
+
+                    OverlayRoute.AUTO_LOG_SETTINGS -> AutoLogSettingsScreen(
+                        uiState = uiState,
+                        onBack = { overlayRoute = OverlayRoute.CAPTURE },
+                        onSetAutoLogEnabled = viewModel::setNotificationAutoLogEnabled,
+                        onToggleWatchedPackage = viewModel::toggleWatchedPackage,
+                        onSetDuplicateWindowMinutes = viewModel::setDuplicateWindowMinutes,
+                        onSaveRule = viewModel::saveAutoLogRule,
+                        onToggleRuleEnabled = viewModel::toggleAutoLogRuleEnabled,
+                        onDeleteRule = viewModel::deleteAutoLogRule,
+                    )
 
                     OverlayRoute.MANAGE_CATEGORIES -> ManageCategoriesScreen(
                         categories = uiState.categories,
@@ -197,6 +318,7 @@ class MainActivity : ComponentActivity() {
                         onMergePayees = viewModel::mergePayees,
                         onEditTransaction = { detail ->
                             editingTxId = detail.transaction.id
+                            editingCaptureId = null
                             overlayRoute = OverlayRoute.ADD_EDIT
                         },
                     )
@@ -255,6 +377,7 @@ class MainActivity : ComponentActivity() {
                         onDeleteTrip = viewModel::deleteTrip,
                         onEditTransaction = { detail ->
                             editingTxId = detail.transaction.id
+                            editingCaptureId = null
                             overlayRoute = OverlayRoute.ADD_EDIT
                         },
                     )
@@ -342,15 +465,21 @@ class MainActivity : ComponentActivity() {
                                     onMarkNothingSpentToday = viewModel::markNothingSpentToday,
                                     onOpenSettings = { currentTab = MainTab.SETTINGS },
                                     onOpenBudgets = { overlayRoute = OverlayRoute.BUDGETS },
+                                    onOpenCapture = { overlayRoute = OverlayRoute.CAPTURE },
                                     onAddTransaction = {
                                         editingTxId = null
+                                        editingCaptureId = null
                                         overlayRoute = OverlayRoute.ADD_EDIT
                                     },
                                     onEditTransaction = { detail ->
                                         editingTxId = detail.transaction.id
+                                        editingCaptureId = null
                                         overlayRoute = OverlayRoute.ADD_EDIT
                                     },
-                                    onDeleteTransaction = viewModel::deleteTransaction,
+                                    onDeleteTransaction = { detail ->
+                                        // Keep receipt file on swipe-delete so Undo snackbar can restore it intact
+                                        viewModel.deleteTransaction(detail, deleteReceiptFile = false)
+                                    },
                                     onRestoreTransaction = viewModel::restoreTransaction,
                                 )
 
@@ -358,13 +487,17 @@ class MainActivity : ComponentActivity() {
                                     uiState = uiState,
                                     onAddTransaction = {
                                         editingTxId = null
+                                        editingCaptureId = null
                                         overlayRoute = OverlayRoute.ADD_EDIT
                                     },
                                     onEditTransaction = { detail ->
                                         editingTxId = detail.transaction.id
+                                        editingCaptureId = null
                                         overlayRoute = OverlayRoute.ADD_EDIT
                                     },
-                                    onDeleteTransaction = viewModel::deleteTransaction,
+                                    onDeleteTransaction = { detail ->
+                                        viewModel.deleteTransaction(detail, deleteReceiptFile = false)
+                                    },
                                     onRestoreTransaction = viewModel::restoreTransaction,
                                     onExportFilteredCsv = { uri, filtered, onResult ->
                                         viewModel.exportCsvToUri(uri, filtered, onResult)
@@ -392,6 +525,7 @@ class MainActivity : ComponentActivity() {
                                     onExportPdfReport = { uri, onResult ->
                                         viewModel.exportPdfReportToUri(uri, useCurrentReportPeriod = true, onResult = onResult)
                                     },
+                                    onAskLocalFinance = viewModel::askLocalFinance,
                                 )
 
                                 MainTab.SETTINGS -> SettingsScreen(
@@ -400,6 +534,8 @@ class MainActivity : ComponentActivity() {
                                     onOpenManageAccounts = { overlayRoute = OverlayRoute.MANAGE_ACCOUNTS },
                                     onOpenManagePayees = { overlayRoute = OverlayRoute.MANAGE_PAYEES },
                                     onOpenFxRates = { overlayRoute = OverlayRoute.FX_RATES },
+                                    onOpenCapture = { overlayRoute = OverlayRoute.CAPTURE },
+                                    onOpenAutoLogSettings = { overlayRoute = OverlayRoute.AUTO_LOG_SETTINGS },
                                     onSetHomeLayoutMode = viewModel::setHomeLayoutMode,
                                     onSetCarryOverBalance = viewModel::setCarryOverBalance,
                                     onSetCurrency = viewModel::setCurrency,
@@ -422,6 +558,33 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val mime = intent.type.orEmpty()
+        when {
+            mime.startsWith("image/") -> {
+                val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                if (uri != null) {
+                    shareSequence += 1L
+                    pendingShareState.value = IncomingSharePayload(id = shareSequence, sharedImageUri = uri)
+                }
+            }
+            mime.startsWith("text/") -> {
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+                if (!text.isNullOrEmpty()) {
+                    shareSequence += 1L
+                    pendingShareState.value = IncomingSharePayload(id = shareSequence, sharedText = text)
                 }
             }
         }

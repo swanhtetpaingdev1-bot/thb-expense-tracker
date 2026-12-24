@@ -99,6 +99,8 @@ fun SettingsScreen(
     onOpenManageAccounts: () -> Unit,
     onOpenManagePayees: () -> Unit,
     onOpenFxRates: () -> Unit,
+    onOpenCapture: () -> Unit,
+    onOpenAutoLogSettings: () -> Unit,
     onSetHomeLayoutMode: (HomeLayoutMode) -> Unit,
     onSetCarryOverBalance: (Boolean) -> Unit,
     onSetCurrency: (String, String) -> Unit,
@@ -221,7 +223,21 @@ fun SettingsScreen(
         ) {
             // Management section
             item(key = "management") {
-                SettingsSectionCard(title = "Management") {
+                SettingsSectionCard(title = "Management & Capture") {
+                    SettingsActionRow(
+                        iconRes = R.drawable.ic_capture,
+                        title = "Capture Queue & Receipt OCR",
+                        subtitle = "${uiState.pendingCaptures.size} pending review · Paste alerts, scan receipts & Local Ask",
+                        onClick = onOpenCapture,
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    SettingsActionRow(
+                        iconRes = R.drawable.ic_notification,
+                        title = "Notification Auto-Log & Rules",
+                        subtitle = "${if (prefs.notificationAutoLogEnabled) "Enabled" else "Off"} · ${prefs.watchedPackages.size} watched app(s) · ${uiState.autoLogRules.size} rule(s)",
+                        onClick = onOpenAutoLogSettings,
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                     SettingsActionRow(
                         iconRes = R.drawable.ic_tag,
                         title = "Manage Categories",

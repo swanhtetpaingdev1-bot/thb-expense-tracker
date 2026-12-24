@@ -21,4 +21,9 @@ data class TransactionWithDetails(
         ),
     )
     val tags: List<TagEntity> = emptyList(),
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "transactionId",
+    )
+    val receiptLineItems: List<ReceiptLineItemEntity> = emptyList(),
 )

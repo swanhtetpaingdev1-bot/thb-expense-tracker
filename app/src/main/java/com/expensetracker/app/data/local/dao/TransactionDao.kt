@@ -45,6 +45,12 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions ORDER BY timestampMillis DESC, id DESC")
     suspend fun getAllTransactionsWithDetailsSync(): List<TransactionWithDetails>
 
+    @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
+    suspend fun getByIdSync(id: Long): TransactionEntity?
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE receiptImagePath = :path")
+    suspend fun countByReceiptImagePath(path: String): Int
+
     @Query("SELECT * FROM transactions ORDER BY id ASC")
     suspend fun getAllTransactionsSync(): List<TransactionEntity>
 

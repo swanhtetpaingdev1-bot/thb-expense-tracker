@@ -1,5 +1,9 @@
 package com.expensetracker.app.ui.screens.addedit
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -26,6 +30,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -61,6 +66,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -68,23 +74,31 @@ import androidx.compose.ui.unit.dp
 import com.expensetracker.app.R
 import com.expensetracker.app.data.local.SeedDefaults
 import com.expensetracker.app.data.local.entity.AccountEntity
+import com.expensetracker.app.data.local.entity.CaptureSource
 import com.expensetracker.app.data.local.entity.CategoryEntity
 import com.expensetracker.app.data.local.entity.CategoryType
 import com.expensetracker.app.data.local.entity.FxRateCacheEntity
+import com.expensetracker.app.data.local.entity.PendingCaptureEntity
 import com.expensetracker.app.data.local.entity.TagEntity
 import com.expensetracker.app.data.local.entity.TransactionType
 import com.expensetracker.app.data.local.entity.TransactionWithDetails
 import com.expensetracker.app.data.local.entity.TripEntity
 import com.expensetracker.app.data.repository.CategoryRepository
+import com.expensetracker.app.data.repository.ReceiptLineDraft
 import com.expensetracker.app.data.repository.SmartSuggestion
 import com.expensetracker.app.data.repository.SplitDraft
 import com.expensetracker.app.data.repository.TransactionRepository
+import com.expensetracker.app.domain.capture.ReceiptOcrResult
+import com.expensetracker.app.domain.capture.ReceiptStorageHelper
 import com.expensetracker.app.domain.finance.MoneyFormatConfig
 import com.expensetracker.app.domain.finance.MoneyFormatter
 import com.expensetracker.app.domain.fx.FxConverter
 import com.expensetracker.app.ui.components.InlineCategoryDialog
+import com.expensetracker.app.ui.components.ReceiptFullImageDialog
+import com.expensetracker.app.ui.components.ReceiptThumbnail
 import com.expensetracker.app.ui.theme.CategoryVisuals
 import kotlinx.coroutines.launch
+import java.io.File
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.Instant
@@ -103,10 +117,18 @@ private data class EditableSplitRow(
     var note: String,
 )
 
+private data class EditableReceiptLineRow(
+    val id: Int,
+    val itemName: String,
+    val qtyText: String,
+    val totalText: String,
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AddEditTransactionScreen(
     editing: TransactionWithDetails?,
+    draftCapture: PendingCaptureEntity? = null,
     accounts: List<AccountEntity>,
     defaultAccountId: Long,
     categories: List<CategoryEntity>,
@@ -121,6 +143,12 @@ fun AddEditTransactionScreen(
     onBack: () -> Unit,
     onCreateCategory: (String, CategoryType, Long?, String, String, (Result<CategoryEntity>) -> Unit) -> Unit,
     onCreateTag: (String, (Result<TagEntity>) -> Unit) -> Unit,
+    onImportAndScanReceipt: (Uri, File?, CaptureSource, Boolean, (Result<Pair<String, ReceiptOcrResult?>>) -> Unit) -> Unit = { _, _, _, _, cb ->
+        cb(Result.failure(UnsupportedOperationException("Receipt OCR not wired")))
+    },
+    onScanExistingReceipt: (String, (Result<ReceiptOcrResult>) -> Unit) -> Unit = { _, cb ->
+        cb(Result.failure(UnsupportedOperationException("Receipt OCR not wired")))
+    },
     onSave: (
         existingId: Long,
         previousTimestampMillis: Long?,
@@ -143,20 +171,25 @@ fun AddEditTransactionScreen(
         originalAmountMinor: Long?,
         exchangeRate: Double?,
         tripId: Long?,
+        receiptImagePath: String?,
+        receiptLineItems: List<ReceiptLineDraft>,
+        approveCaptureId: Long?,
         onResult: (Result<Long>) -> Unit,
     ) -> Unit,
     onDelete: (() -> Unit)? = null,
 ) {
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val zoneId = ZoneId.systemDefault()
     val cleanPrimaryCode = primaryCurrencyCode.trim().uppercase().ifBlank { "THB" }
 
     val existingTx = editing?.transaction
+    val effectiveType = existingTx?.type ?: draftCapture?.detectedType ?: TransactionType.EXPENSE
     // 0 = Expense, 1 = Income (with Refund toggle), 2 = Transfer
-    var selectedTabIndex by remember(editing) {
+    var selectedTabIndex by remember(editing, draftCapture) {
         mutableIntStateOf(
-            when (existingTx?.type) {
+            when (effectiveType) {
                 TransactionType.INCOME, TransactionType.REFUND -> 1
                 TransactionType.TRANSFER -> 2
                 else -> 0
@@ -167,11 +200,12 @@ fun AddEditTransactionScreen(
     val isIncomeTab = selectedTabIndex == 1
     val isTransferTab = selectedTabIndex == 2
 
-    var isRefund by remember(editing) {
-        mutableStateOf(existingTx?.type == TransactionType.REFUND)
+    var isRefund by remember(editing, draftCapture) {
+        mutableStateOf(effectiveType == TransactionType.REFUND)
     }
-    var amountText by remember(editing) {
-        mutableStateOf(existingTx?.let { MoneyFormatter.minorToEditableInput(it.amountMinor) } ?: "")
+    var amountText by remember(editing, draftCapture) {
+        val minor = existingTx?.amountMinor ?: draftCapture?.amountMinor?.takeIf { it > 0L }
+        mutableStateOf(minor?.let { MoneyFormatter.minorToEditableInput(it) } ?: "")
     }
     var transferFeeText by remember(editing) { mutableStateOf("") }
 
@@ -195,9 +229,10 @@ fun AddEditTransactionScreen(
     val isForeignCurrency = !isTransferTab && !selectedCurrency.equals(cleanPrimaryCode, ignoreCase = true)
 
     val activeAccounts = accounts.filter { !it.isArchived }
-    var selectedAccountId by remember(editing, defaultAccountId) {
+    var selectedAccountId by remember(editing, draftCapture, defaultAccountId) {
         mutableLongStateOf(
             existingTx?.accountId
+                ?: draftCapture?.suggestedAccountId
                 ?: activeAccounts.firstOrNull { it.id == defaultAccountId }?.id
                 ?: activeAccounts.firstOrNull()?.id
                 ?: SeedDefaults.CASH_ACCOUNT_ID,
@@ -215,10 +250,11 @@ fun AddEditTransactionScreen(
         CategoryRepository.groupByParent(categories, effectiveCategoryType)
     }
 
-    var selectedParentId by remember(editing) {
+    var selectedParentId by remember(editing, draftCapture) {
         mutableLongStateOf(
             existingTx?.refundForCategoryId
                 ?: existingTx?.categoryId
+                ?: draftCapture?.suggestedCategoryId
                 ?: SeedDefaults.FOOD_CATEGORY_ID,
         )
     }
@@ -245,20 +281,28 @@ fun AddEditTransactionScreen(
         }
     }
 
-    var payeeText by remember(editing) { mutableStateOf(existingTx?.payeeName.orEmpty()) }
-    var noteText by remember(editing) { mutableStateOf(existingTx?.note.orEmpty()) }
+    var payeeText by remember(editing, draftCapture) {
+        mutableStateOf(existingTx?.payeeName ?: draftCapture?.merchantName.orEmpty())
+    }
+    var noteText by remember(editing, draftCapture) {
+        mutableStateOf(
+            existingTx?.note
+                ?: draftCapture?.let { "Captured (${it.source.label})" }
+                ?: "",
+        )
+    }
     val selectedTagIds = remember(editing) {
         mutableStateListOf<Long>().apply {
             editing?.tags?.forEach { add(it.id) }
         }
     }
 
-    val initialZdt = remember(editing) {
-        Instant.ofEpochMilli(existingTx?.timestampMillis ?: System.currentTimeMillis()).atZone(zoneId)
+    val initialZdt = remember(editing, draftCapture) {
+        Instant.ofEpochMilli(existingTx?.timestampMillis ?: draftCapture?.timestampMillis ?: System.currentTimeMillis()).atZone(zoneId)
     }
-    var selectedDate by remember(editing) { mutableStateOf(initialZdt.toLocalDate()) }
+    var selectedDate by remember(editing, draftCapture) { mutableStateOf(initialZdt.toLocalDate()) }
     var includeTime by remember(editing) { mutableStateOf(existingTx?.hasTime ?: true) }
-    var selectedTime by remember(editing) { mutableStateOf(initialZdt.toLocalTime()) }
+    var selectedTime by remember(editing, draftCapture) { mutableStateOf(initialZdt.toLocalTime()) }
 
     val selectableTrips = remember(trips, existingTx?.tripId) {
         trips.filter { it.isActive || it.id == existingTx?.tripId }
@@ -272,6 +316,112 @@ fun AddEditTransactionScreen(
                 trips.firstOrNull { it.isActive && initialDay in it.startEpochDay..it.endEpochDay }?.id
             },
         )
+    }
+
+    // Receipt photo & inline editable OCR line items state
+    var receiptImagePath by remember(editing, draftCapture) {
+        mutableStateOf(existingTx?.receiptImagePath ?: draftCapture?.receiptImagePath)
+    }
+    var nextLineItemId by remember { mutableIntStateOf(1) }
+    val receiptLineRows = remember(editing) {
+        mutableStateListOf<EditableReceiptLineRow>().apply {
+            editing?.receiptLineItems?.forEach { item ->
+                add(
+                    EditableReceiptLineRow(
+                        id = nextLineItemId++,
+                        itemName = item.itemName,
+                        qtyText = if (item.quantity % 1.0 == 0.0) item.quantity.toInt().toString() else item.quantity.toString(),
+                        totalText = MoneyFormatter.minorToEditableInput(item.totalMinor),
+                    ),
+                )
+            }
+        }
+    }
+    var isScanningReceipt by remember { mutableStateOf(false) }
+    var showFullReceiptDialog by remember { mutableStateOf(false) }
+    var pendingCameraTarget by remember { mutableStateOf<Pair<File, Uri>?>(null) }
+
+    val applyOcrResult: (ReceiptOcrResult) -> Unit = { ocr ->
+        if (payeeText.isBlank() && !ocr.merchantName.isNullOrBlank()) {
+            payeeText = ocr.merchantName
+        }
+        if (amountText.isBlank() && ocr.totalMinor != null && ocr.totalMinor > 0L) {
+            amountText = MoneyFormatter.minorToEditableInput(ocr.totalMinor)
+        }
+        if (ocr.timestampMillis != null && existingTx == null) {
+            selectedDate = Instant.ofEpochMilli(ocr.timestampMillis).atZone(zoneId).toLocalDate()
+        }
+        if (ocr.lineItems.isNotEmpty()) {
+            receiptLineRows.clear()
+            ocr.lineItems.forEach { item ->
+                receiptLineRows.add(
+                    EditableReceiptLineRow(
+                        id = nextLineItemId++,
+                        itemName = item.itemName,
+                        qtyText = if (item.quantity % 1.0 == 0.0) item.quantity.toInt().toString() else item.quantity.toString(),
+                        totalText = MoneyFormatter.minorToEditableInput(item.totalMinor),
+                    ),
+                )
+            }
+        }
+    }
+
+    val takePhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { success ->
+        val target = pendingCameraTarget
+        pendingCameraTarget = null
+        if (success && target != null) {
+            isScanningReceipt = true
+            onImportAndScanReceipt(target.second, target.first, CaptureSource.RECEIPT, false) { res ->
+                isScanningReceipt = false
+                res.fold(
+                    onSuccess = { (path, ocr) ->
+                        receiptImagePath = path
+                        if (ocr != null) {
+                            applyOcrResult(ocr)
+                            scope.launch {
+                                snackbarHostState.showSnackbar("Receipt saved & scanned (${ocr.lineItems.size} item(s) detected)")
+                            }
+                        } else {
+                            scope.launch { snackbarHostState.showSnackbar("Receipt photo attached") }
+                        }
+                    },
+                    onFailure = { err ->
+                        scope.launch { snackbarHostState.showSnackbar(err.message ?: "Failed to attach receipt") }
+                    },
+                )
+            }
+        } else {
+            target?.first?.let { runCatching { it.delete() } }
+        }
+    }
+
+    val pickReceiptLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            isScanningReceipt = true
+            onImportAndScanReceipt(uri, null, CaptureSource.RECEIPT, false) { res ->
+                isScanningReceipt = false
+                res.fold(
+                    onSuccess = { (path, ocr) ->
+                        receiptImagePath = path
+                        if (ocr != null) {
+                            applyOcrResult(ocr)
+                            scope.launch {
+                                snackbarHostState.showSnackbar("Receipt attached & scanned (${ocr.lineItems.size} item(s))")
+                            }
+                        } else {
+                            scope.launch { snackbarHostState.showSnackbar("Receipt photo attached") }
+                        }
+                    },
+                    onFailure = { err ->
+                        scope.launch { snackbarHostState.showSnackbar(err.message ?: "Failed to read image") }
+                    },
+                )
+            }
+        }
     }
 
     var showDatePicker by remember { mutableStateOf(false) }
@@ -351,6 +501,22 @@ fun AddEditTransactionScreen(
                 emptyList()
             }
 
+            val lineItemDrafts = receiptLineRows.mapNotNull { row ->
+                val cleanName = row.itemName.trim()
+                if (cleanName.isEmpty()) return@mapNotNull null
+                val qty = row.qtyText.trim().toDoubleOrNull()?.takeIf { it > 0.0 } ?: 1.0
+                val lineTotal = MoneyFormatter.parseToMinorUnits(row.totalText, allowZero = true) ?: 0L
+                val unitMinor = BigDecimal.valueOf(lineTotal)
+                    .divide(BigDecimal.valueOf(qty), 0, RoundingMode.HALF_UP)
+                    .longValueExact()
+                ReceiptLineDraft(
+                    itemName = cleanName,
+                    quantity = qty,
+                    unitPriceMinor = unitMinor,
+                    totalMinor = lineTotal,
+                )
+            }
+
             val ts = if (includeTime) {
                 selectedDate.atTime(selectedTime).atZone(zoneId).toInstant().toEpochMilli()
             } else {
@@ -387,6 +553,9 @@ fun AddEditTransactionScreen(
                 savedOrigAmt,
                 savedRate,
                 if (type == TransactionType.TRANSFER) null else selectedTripId,
+                receiptImagePath,
+                lineItemDrafts,
+                draftCapture?.id,
             ) { result ->
                 result.fold(
                     onSuccess = { onBack() },
@@ -979,6 +1148,180 @@ fun AddEditTransactionScreen(
                 }
             }
 
+            // Receipt Photo & On-Device OCR Line Items (for non-transfer transactions)
+            if (!isTransferTab) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_receipt),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Receipt Photo & Line Items", style = MaterialTheme.typography.titleSmall)
+                            }
+                            if (isScanningReceipt) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            }
+                        }
+
+                        val currentReceipt = receiptImagePath
+                        if (!currentReceipt.isNullOrBlank()) {
+                            ReceiptThumbnail(
+                                relativePath = currentReceipt,
+                                height = 130.dp,
+                                onClick = { showFullReceiptDialog = true },
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    enabled = !isScanningReceipt,
+                                    onClick = {
+                                        isScanningReceipt = true
+                                        onScanExistingReceipt(currentReceipt) { res ->
+                                            isScanningReceipt = false
+                                            res.fold(
+                                                onSuccess = { ocr ->
+                                                    applyOcrResult(ocr)
+                                                    scope.launch {
+                                                        snackbarHostState.showSnackbar("OCR scanned (${ocr.lineItems.size} item(s))")
+                                                    }
+                                                },
+                                                onFailure = { err ->
+                                                    scope.launch {
+                                                        snackbarHostState.showSnackbar(err.message ?: "OCR scan failed")
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Scan Text (OCR)", maxLines = 1)
+                                }
+                                TextButton(onClick = { receiptImagePath = null }) {
+                                    Text("Remove", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    enabled = !isScanningReceipt,
+                                    onClick = {
+                                        val target = ReceiptStorageHelper.createCameraCaptureTarget(context)
+                                        pendingCameraTarget = target
+                                        takePhotoLauncher.launch(target.second)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(painterResource(R.drawable.ic_camera), contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Camera", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    enabled = !isScanningReceipt,
+                                    onClick = {
+                                        pickReceiptLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(painterResource(R.drawable.ic_gallery), contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Gallery", maxLines = 1)
+                                }
+                            }
+                        }
+
+                        if (receiptLineRows.isNotEmpty()) {
+                            Text(
+                                text = "Line Items (${receiptLineRows.size}) — non-Latin/Thai OCR items can be edited inline",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            receiptLineRows.forEachIndexed { idx, row ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    OutlinedTextField(
+                                        value = row.itemName,
+                                        onValueChange = { v -> receiptLineRows[idx] = row.copy(itemName = v) },
+                                        label = { Text("Item") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1.6f),
+                                    )
+                                    OutlinedTextField(
+                                        value = row.qtyText,
+                                        onValueChange = { raw ->
+                                            val clean = raw.filter { it.isDigit() || it == '.' }
+                                            if (clean.count { it == '.' } <= 1) {
+                                                receiptLineRows[idx] = row.copy(qtyText = clean)
+                                            }
+                                        },
+                                        label = { Text("Qty") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        modifier = Modifier.weight(0.6f),
+                                    )
+                                    OutlinedTextField(
+                                        value = row.totalText,
+                                        onValueChange = { raw ->
+                                            receiptLineRows[idx] = row.copy(totalText = MoneyFormatter.sanitizeDecimalInput(raw))
+                                        },
+                                        label = { Text(formatConfig.currencySymbol) },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        modifier = Modifier.weight(0.95f),
+                                    )
+                                    IconButton(onClick = { receiptLineRows.removeAt(idx) }) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Remove item", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+
+                        TextButton(
+                            onClick = {
+                                receiptLineRows.add(
+                                    EditableReceiptLineRow(
+                                        id = nextLineItemId++,
+                                        itemName = "",
+                                        qtyText = "1",
+                                        totalText = "",
+                                    ),
+                                )
+                            },
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Add Receipt Line Item")
+                        }
+                    }
+                }
+            }
+
             // Date & optional Time
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1018,6 +1361,13 @@ fun AddEditTransactionScreen(
                 Text(if (existingTx == null) "Save Transaction" else "Update Transaction", style = MaterialTheme.typography.titleMedium)
             }
         }
+    }
+
+    if (showFullReceiptDialog && !receiptImagePath.isNullOrBlank()) {
+        ReceiptFullImageDialog(
+            relativePath = receiptImagePath!!,
+            onDismiss = { showFullReceiptDialog = false },
+        )
     }
 
     if (showDatePicker) {

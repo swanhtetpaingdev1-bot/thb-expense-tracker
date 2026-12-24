@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.expensetracker.app.data.local.SeedDefaults
 import com.expensetracker.app.data.local.entity.MoneyBucket
@@ -80,7 +81,24 @@ data class UserPreferences(
     val dailyReminderMinute: Int = 0,
     val moneyPlan: MoneyPlanPrefs = MoneyPlanPrefs(),
     val secondaryCurrencyCode: String? = null,
-)
+    val notificationAutoLogEnabled: Boolean = false,
+    val watchedPackages: Set<String> = DEFAULT_WATCHED_PACKAGES,
+    val duplicateWindowMinutes: Int = 10,
+) {
+    companion object {
+        val DEFAULT_WATCHED_PACKAGES: Set<String> = setOf(
+            "com.kasikorn.retail.mbanking.wap", // K PLUS
+            "com.scb.phone", // SCB EASY
+            "ktbcs.netbank", // Krungthai NEXT
+            "com.bbl.mobilebanking", // Bangkok Bank
+            "com.krungsri.kma", // KMA krungsri
+            "com.TMBTOUCH.PRODUCTION", // ttb touch
+            "com.gsb.mymo", // MyMo by GSB
+            "th.co.truemoney.wallet", // TrueMoney Wallet
+            "com.google.android.apps.walletnfcrel", // Google Wallet
+        )
+    }
+}
 
 private val Context.userSettingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "user_settings")
 
@@ -109,6 +127,9 @@ class UserPreferencesRepository(private val context: Context) {
         val PLAN_SAFE_TO_SPEND_ENABLED = booleanPreferencesKey("plan_safe_to_spend_enabled")
         val LAST_RECURRING_NOTIF_DAY = longPreferencesKey("last_recurring_notif_day")
         val SECONDARY_CURRENCY_CODE = stringPreferencesKey("secondary_currency_code")
+        val NOTIFICATION_AUTO_LOG_ENABLED = booleanPreferencesKey("notification_auto_log_enabled")
+        val WATCHED_PACKAGES = stringSetPreferencesKey("watched_packages")
+        val DUPLICATE_WINDOW_MINUTES = intPreferencesKey("duplicate_window_minutes")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.userSettingsDataStore.data.map { prefs ->
@@ -137,6 +158,9 @@ class UserPreferencesRepository(private val context: Context) {
                 safeToSpendEnabled = prefs[Keys.PLAN_SAFE_TO_SPEND_ENABLED] ?: true,
             ),
             secondaryCurrencyCode = prefs[Keys.SECONDARY_CURRENCY_CODE]?.takeIf { it.isNotBlank() },
+            notificationAutoLogEnabled = prefs[Keys.NOTIFICATION_AUTO_LOG_ENABLED] ?: false,
+            watchedPackages = prefs[Keys.WATCHED_PACKAGES] ?: UserPreferences.DEFAULT_WATCHED_PACKAGES,
+            duplicateWindowMinutes = (prefs[Keys.DUPLICATE_WINDOW_MINUTES] ?: 10).coerceIn(1, 120),
         )
     }
 
@@ -237,6 +261,32 @@ class UserPreferencesRepository(private val context: Context) {
                 prefs[Keys.SECONDARY_CURRENCY_CODE] = clean
             }
         }
+    }
+
+    suspend fun setNotificationAutoLogEnabled(enabled: Boolean) {
+        context.userSettingsDataStore.edit { it[Keys.NOTIFICATION_AUTO_LOG_ENABLED] = enabled }
+    }
+
+    suspend fun toggleWatchedPackage(packageName: String) {
+        val clean = packageName.trim()
+        if (clean.isEmpty()) return
+        context.userSettingsDataStore.edit { prefs ->
+            val current = (prefs[Keys.WATCHED_PACKAGES] ?: UserPreferences.DEFAULT_WATCHED_PACKAGES).toMutableSet()
+            if (!current.add(clean)) {
+                current.remove(clean)
+            }
+            prefs[Keys.WATCHED_PACKAGES] = current
+        }
+    }
+
+    suspend fun setWatchedPackages(packages: Set<String>) {
+        context.userSettingsDataStore.edit { prefs ->
+            prefs[Keys.WATCHED_PACKAGES] = packages.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        }
+    }
+
+    suspend fun setDuplicateWindowMinutes(minutes: Int) {
+        context.userSettingsDataStore.edit { it[Keys.DUPLICATE_WINDOW_MINUTES] = minutes.coerceIn(1, 120) }
     }
 
     private fun decodeBucketMap(raw: String?): Map<Long, MoneyBucket> {

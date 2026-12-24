@@ -3,4 +3,10 @@
     <cache-path
         name="exports"
         path="exports/" />
+    <cache-path
+        name="camera_staging"
+        path="camera_staging/" />
+    <files-path
+        name="receipts"
+        path="receipts/" />
 </paths>

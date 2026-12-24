@@ -2,8 +2,12 @@ package com.expensetracker.app.data.local
 
 import androidx.room.TypeConverter
 import com.expensetracker.app.data.local.entity.AccountType
+import com.expensetracker.app.data.local.entity.AutoLogAction
 import com.expensetracker.app.data.local.entity.BudgetPeriodType
+import com.expensetracker.app.data.local.entity.CaptureSource
+import com.expensetracker.app.data.local.entity.CaptureStatus
 import com.expensetracker.app.data.local.entity.CategoryType
+import com.expensetracker.app.data.local.entity.InvestmentKind
 import com.expensetracker.app.data.local.entity.LoanKind
 import com.expensetracker.app.data.local.entity.RecurringFrequency
 import com.expensetracker.app.data.local.entity.TransactionType
@@ -50,4 +54,32 @@ class RoomConverters {
     @TypeConverter
     fun toLoanKind(value: String): LoanKind =
         LoanKind.entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: LoanKind.LEND
+
+    @TypeConverter
+    fun fromAutoLogAction(action: AutoLogAction): String = action.name
+
+    @TypeConverter
+    fun toAutoLogAction(value: String): AutoLogAction =
+        AutoLogAction.entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: AutoLogAction.QUEUE_DRAFT
+
+    @TypeConverter
+    fun fromCaptureSource(source: CaptureSource): String = source.name
+
+    @TypeConverter
+    fun toCaptureSource(value: String): CaptureSource =
+        CaptureSource.entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: CaptureSource.PASTE
+
+    @TypeConverter
+    fun fromCaptureStatus(status: CaptureStatus): String = status.name
+
+    @TypeConverter
+    fun toCaptureStatus(value: String): CaptureStatus =
+        CaptureStatus.entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: CaptureStatus.PENDING
+
+    @TypeConverter
+    fun fromInvestmentKind(kind: InvestmentKind): String = kind.name
+
+    @TypeConverter
+    fun toInvestmentKind(value: String): InvestmentKind =
+        InvestmentKind.entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: InvestmentKind.OTHER
 }

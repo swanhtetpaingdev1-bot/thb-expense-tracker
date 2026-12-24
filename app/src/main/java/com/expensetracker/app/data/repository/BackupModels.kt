@@ -1,13 +1,20 @@
 package com.expensetracker.app.data.repository
 
 import com.expensetracker.app.data.local.entity.AccountEntity
+import com.expensetracker.app.data.local.entity.AutoLogRuleEntity
 import com.expensetracker.app.data.local.entity.BudgetEntity
 import com.expensetracker.app.data.local.entity.CategoryEntity
 import com.expensetracker.app.data.local.entity.DailyCheckInEntity
 import com.expensetracker.app.data.local.entity.FxRateCacheEntity
 import com.expensetracker.app.data.local.entity.GoalContributionEntity
+import com.expensetracker.app.data.local.entity.GroupEntity
+import com.expensetracker.app.data.local.entity.GroupExpenseSplitEntity
+import com.expensetracker.app.data.local.entity.GroupMemberEntity
+import com.expensetracker.app.data.local.entity.InvestmentHoldingEntity
 import com.expensetracker.app.data.local.entity.LoanEntity
 import com.expensetracker.app.data.local.entity.LoanPaymentEntity
+import com.expensetracker.app.data.local.entity.PendingCaptureEntity
+import com.expensetracker.app.data.local.entity.ReceiptLineItemEntity
 import com.expensetracker.app.data.local.entity.RecurringRuleEntity
 import com.expensetracker.app.data.local.entity.SavingsGoalEntity
 import com.expensetracker.app.data.local.entity.TagEntity
@@ -19,7 +26,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class AppBackupPayload(
-    val schemaVersion: Int = 4,
+    val schemaVersion: Int = 5,
     val exportedAtMillis: Long = 0L,
     val accounts: List<AccountEntity> = emptyList(),
     val categories: List<CategoryEntity> = emptyList(),
@@ -37,6 +44,14 @@ data class AppBackupPayload(
     val loanPayments: List<LoanPaymentEntity> = emptyList(),
     val trips: List<TripEntity> = emptyList(),
     val fxRates: List<FxRateCacheEntity> = emptyList(),
+    // Phase 3 v5 tables (default emptyList() for backwards compatibility with v3 and v4 backups)
+    val receiptLineItems: List<ReceiptLineItemEntity> = emptyList(),
+    val autoLogRules: List<AutoLogRuleEntity> = emptyList(),
+    val pendingCaptures: List<PendingCaptureEntity> = emptyList(),
+    val expenseGroups: List<GroupEntity> = emptyList(),
+    val groupMembers: List<GroupMemberEntity> = emptyList(),
+    val groupExpenseSplits: List<GroupExpenseSplitEntity> = emptyList(),
+    val investmentHoldings: List<InvestmentHoldingEntity> = emptyList(),
 )
 
 data class BackupRestoreStats(
@@ -47,6 +62,8 @@ data class BackupRestoreStats(
     val recurringRulesRestored: Int = 0,
     val savingsGoalsRestored: Int = 0,
     val loansRestored: Int = 0,
+    val receiptLineItemsRestored: Int = 0,
+    val autoLogRulesRestored: Int = 0,
 )
 
 data class CsvPreview(

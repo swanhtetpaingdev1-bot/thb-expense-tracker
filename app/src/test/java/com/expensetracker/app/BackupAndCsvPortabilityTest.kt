@@ -325,6 +325,52 @@ class BackupAndCsvPortabilityTest {
         assertEquals("Café Amazon", fakeTx.txItems.single().payeeName)
         assertEquals("กาแฟ, \"iced\"", fakeTx.txItems.single().note)
     }
+
+    @Test
+    fun v4BackupJson_restoresCleanlyIntoV5SchemaWithDefaultEmptyV5Tables() = runBlocking {
+        val v4Json = """
+            {
+              "schemaVersion": 4,
+              "exportedAtMillis": 1766448000000,
+              "accounts": [
+                {"id":1,"name":"Cash","type":"CASH","openingBalanceMinor":10000,"currencyCode":"THB","colorHex":"#0F766E","iconName":"wallet","sortOrder":0,"isArchived":false,"isPot":false}
+              ],
+              "categories": [
+                {"id":1,"name":"Food","type":"EXPENSE","parentCategoryId":null,"iconName":"food","colorHex":"#EA580C","sortOrder":0,"isPinnedToWidget":true,"isArchived":false}
+              ],
+              "tags": [],
+              "transactions": [
+                {"id":10,"type":"EXPENSE","amountMinor":18500,"accountId":1,"categoryId":1,"payeeName":"7-Eleven","timestampMillis":1766448000000,"hasTime":true,"currencyCode":"THB","receiptImagePath":"rcpt_missing_on_new_phone.jpg","isSplit":false}
+              ],
+              "splits": [],
+              "transactionTags": [],
+              "dailyCheckIns": [],
+              "budgets": [],
+              "recurringRules": [],
+              "savingsGoals": [],
+              "goalContributions": [],
+              "loans": [],
+              "loanPayments": [],
+              "trips": [],
+              "fxRates": []
+            }
+        """.trimIndent()
+
+        val trace = mutableListOf<String>()
+        val fakeAccounts = RecordingAccountDao(trace)
+        val fakeCategories = RecordingCategoryDao(trace)
+        val fakeTags = RecordingTagDao(trace)
+        val fakeTx = RecordingTransactionDao(trace)
+        val fakeCheckIns = RecordingDailyCheckInDao(trace)
+        val repo = BackupRepository(fakeAccounts, fakeCategories, fakeTags, fakeTx, fakeCheckIns)
+
+        val result = repo.restoreBackupJson(v4Json)
+        assertTrue("Expected v4->v5 backup restore to succeed: ${result.exceptionOrNull()}", result.isSuccess)
+        assertEquals(1, fakeTx.txItems.size)
+        assertEquals("rcpt_missing_on_new_phone.jpg", fakeTx.txItems.single().receiptImagePath)
+        assertEquals(0, result.getOrThrow().receiptLineItemsRestored)
+        assertEquals(0, result.getOrThrow().autoLogRulesRestored)
+    }
 }
 
 private class RecordingAccountDao(private val trace: MutableList<String>) : AccountDao {
@@ -433,6 +479,8 @@ private class RecordingTransactionDao(private val trace: MutableList<String>) : 
     override suspend fun getTransactionsWithDetailsBetweenSync(startInclusive: Long, endExclusive: Long): List<TransactionWithDetails> =
         emptyList()
     override suspend fun getAllTransactionsWithDetailsSync(): List<TransactionWithDetails> = emptyList()
+    override suspend fun getByIdSync(id: Long): TransactionEntity? = txItems.firstOrNull { it.id == id }
+    override suspend fun countByReceiptImagePath(path: String): Int = txItems.count { it.receiptImagePath == path }
     override suspend fun getAllTransactionsSync(): List<TransactionEntity> = txItems.toList()
     override suspend fun getAllSplitsSync(): List<TransactionSplitEntity> = splitItems.toList()
     override suspend fun getAllTagCrossRefsSync(): List<TransactionTagCrossRef> = crossRefItems.toList()

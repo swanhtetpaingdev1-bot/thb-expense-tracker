@@ -89,14 +89,36 @@ class AppContainer private constructor(context: Context) {
         runInTransaction = runInDbTransaction,
     )
 
+    private val cleanupOrphanedReceipt: suspend (String) -> Unit = { relativePath ->
+        withContext(Dispatchers.IO) {
+            val txRefs = database.transactionDao().countByReceiptImagePath(relativePath)
+            val captureRefs = database.pendingCaptureDao().countByReceiptImagePath(relativePath)
+            if (txRefs == 0 && captureRefs == 0) {
+                com.expensetracker.app.domain.capture.ReceiptStorageHelper.deleteReceiptFile(appContext, relativePath)
+            }
+        }
+    }
+
     val transactionRepository: TransactionRepository = TransactionRepository(
         transactionDao = database.transactionDao(),
         tagDao = database.tagDao(),
         streakRepository = streakRepository,
         preferencesRepository = preferencesRepository,
+        receiptLineItemDao = database.receiptLineItemDao(),
         runInTransaction = runInDbTransaction,
         onWidgetRefresh = refreshWidgets,
         onPostSaveAlertCheck = { checkAndNotifyBudgetAlerts() },
+        onCleanupReceiptFile = cleanupOrphanedReceipt,
+    )
+
+    val captureRepository: CaptureRepository = CaptureRepository(
+        pendingCaptureDao = database.pendingCaptureDao(),
+        autoLogRuleDao = database.autoLogRuleDao(),
+        transactionDao = database.transactionDao(),
+        transactionRepository = transactionRepository,
+        preferencesRepository = preferencesRepository,
+        runInTransaction = runInDbTransaction,
+        onCleanupReceiptFile = cleanupOrphanedReceipt,
     )
 
     val backupRepository: BackupRepository = BackupRepository(
@@ -111,6 +133,11 @@ class AppContainer private constructor(context: Context) {
         loanDao = database.loanDao(),
         tripDao = database.tripDao(),
         fxRateDao = database.fxRateDao(),
+        receiptLineItemDao = database.receiptLineItemDao(),
+        autoLogRuleDao = database.autoLogRuleDao(),
+        pendingCaptureDao = database.pendingCaptureDao(),
+        groupDao = database.groupDao(),
+        investmentHoldingDao = database.investmentHoldingDao(),
         runInTransaction = runInDbTransaction,
         ensureSeeded = { ensureSeeded() },
         onWidgetRefresh = refreshWidgets,

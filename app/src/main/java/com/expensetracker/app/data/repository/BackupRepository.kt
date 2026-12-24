@@ -7,11 +7,16 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import com.expensetracker.app.data.local.SeedDefaults
 import com.expensetracker.app.data.local.dao.AccountDao
+import com.expensetracker.app.data.local.dao.AutoLogRuleDao
 import com.expensetracker.app.data.local.dao.BudgetDao
 import com.expensetracker.app.data.local.dao.CategoryDao
 import com.expensetracker.app.data.local.dao.DailyCheckInDao
 import com.expensetracker.app.data.local.dao.FxRateDao
+import com.expensetracker.app.data.local.dao.GroupDao
+import com.expensetracker.app.data.local.dao.InvestmentHoldingDao
 import com.expensetracker.app.data.local.dao.LoanDao
+import com.expensetracker.app.data.local.dao.PendingCaptureDao
+import com.expensetracker.app.data.local.dao.ReceiptLineItemDao
 import com.expensetracker.app.data.local.dao.RecurringRuleDao
 import com.expensetracker.app.data.local.dao.SavingsGoalDao
 import com.expensetracker.app.data.local.dao.TagDao
@@ -49,6 +54,11 @@ class BackupRepository(
     private val loanDao: LoanDao? = null,
     private val tripDao: TripDao? = null,
     private val fxRateDao: FxRateDao? = null,
+    private val receiptLineItemDao: ReceiptLineItemDao? = null,
+    private val autoLogRuleDao: AutoLogRuleDao? = null,
+    private val pendingCaptureDao: PendingCaptureDao? = null,
+    private val groupDao: GroupDao? = null,
+    private val investmentHoldingDao: InvestmentHoldingDao? = null,
     private val runInTransaction: suspend (suspend () -> Unit) -> Unit = { block -> block() },
     private val ensureSeeded: suspend () -> Unit = {},
     private val onWidgetRefresh: suspend () -> Unit = {},
@@ -62,7 +72,7 @@ class BackupRepository(
 
     suspend fun exportBackupJson(): String = withContext(Dispatchers.IO) {
         val payload = AppBackupPayload(
-            schemaVersion = 4,
+            schemaVersion = 5,
             exportedAtMillis = System.currentTimeMillis(),
             accounts = accountDao.getAllAccountsSync(),
             categories = categoryDao.getAllCategoriesSync(),
@@ -79,12 +89,19 @@ class BackupRepository(
             loanPayments = loanDao?.getAllPaymentsSync().orEmpty(),
             trips = tripDao?.getAllSync().orEmpty(),
             fxRates = fxRateDao?.getAllSync().orEmpty(),
+            receiptLineItems = receiptLineItemDao?.getAllSync().orEmpty(),
+            autoLogRules = autoLogRuleDao?.getAllSync().orEmpty(),
+            pendingCaptures = pendingCaptureDao?.getAllSync().orEmpty(),
+            expenseGroups = groupDao?.getAllGroupsSync().orEmpty(),
+            groupMembers = groupDao?.getAllMembersSync().orEmpty(),
+            groupExpenseSplits = groupDao?.getAllSplitsSync().orEmpty(),
+            investmentHoldings = investmentHoldingDao?.getAllSync().orEmpty(),
         )
         json.encodeToString(payload)
     }
 
     /**
-     * FK-safe full JSON restore inside a single transaction (supports both v3 and v4 backups):
+     * FK-safe full JSON restore inside a single transaction (supports v3, v4, and v5 backups):
      * Clears child-first and inserts parent-first while preserving original IDs.
      */
     suspend fun restoreBackupJson(rawJson: String): Result<BackupRestoreStats> {
@@ -94,7 +111,14 @@ class BackupRepository(
             val childCategories = payload.categories.filter { it.parentCategoryId != null }
 
             runInTransaction {
-                // Clear child-first across all 15 tables.
+                // Clear child-first across all 22 tables.
+                groupDao?.deleteAllSplits()
+                groupDao?.deleteAllMembers()
+                groupDao?.deleteAllGroups()
+                receiptLineItemDao?.deleteAll()
+                pendingCaptureDao?.deleteAll()
+                autoLogRuleDao?.deleteAll()
+                investmentHoldingDao?.deleteAll()
                 dailyCheckInDao.deleteAll()
                 transactionDao.deleteAllTagCrossRefs()
                 transactionDao.deleteAllSplits()
@@ -128,7 +152,14 @@ class BackupRepository(
                 loanDao?.insertAllPaymentsReplace(payload.loanPayments)
                 transactionDao.insertSplits(payload.splits)
                 transactionDao.insertTagCrossRefs(payload.transactionTags)
+                receiptLineItemDao?.insertAllReplace(payload.receiptLineItems)
                 dailyCheckInDao.insertAllReplace(payload.dailyCheckIns)
+                autoLogRuleDao?.insertAllReplace(payload.autoLogRules)
+                pendingCaptureDao?.insertAllReplace(payload.pendingCaptures)
+                investmentHoldingDao?.insertAllReplace(payload.investmentHoldings)
+                groupDao?.insertAllGroupsReplace(payload.expenseGroups)
+                groupDao?.insertAllMembersReplace(payload.groupMembers)
+                groupDao?.insertAllSplitsReplace(payload.groupExpenseSplits)
             }
 
             if (payload.accounts.isEmpty() || payload.categories.isEmpty()) {
@@ -143,6 +174,8 @@ class BackupRepository(
                 recurringRulesRestored = payload.recurringRules.size,
                 savingsGoalsRestored = payload.savingsGoals.size,
                 loansRestored = payload.loans.size,
+                receiptLineItemsRestored = payload.receiptLineItems.size,
+                autoLogRulesRestored = payload.autoLogRules.size,
             )
         }
         if (result.isSuccess) {

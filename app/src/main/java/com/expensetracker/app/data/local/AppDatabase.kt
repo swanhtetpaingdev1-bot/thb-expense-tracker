@@ -8,24 +8,36 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.expensetracker.app.data.local.dao.AccountDao
+import com.expensetracker.app.data.local.dao.AutoLogRuleDao
 import com.expensetracker.app.data.local.dao.BudgetDao
 import com.expensetracker.app.data.local.dao.CategoryDao
 import com.expensetracker.app.data.local.dao.DailyCheckInDao
 import com.expensetracker.app.data.local.dao.FxRateDao
+import com.expensetracker.app.data.local.dao.GroupDao
+import com.expensetracker.app.data.local.dao.InvestmentHoldingDao
 import com.expensetracker.app.data.local.dao.LoanDao
+import com.expensetracker.app.data.local.dao.PendingCaptureDao
+import com.expensetracker.app.data.local.dao.ReceiptLineItemDao
 import com.expensetracker.app.data.local.dao.RecurringRuleDao
 import com.expensetracker.app.data.local.dao.SavingsGoalDao
 import com.expensetracker.app.data.local.dao.TagDao
 import com.expensetracker.app.data.local.dao.TransactionDao
 import com.expensetracker.app.data.local.dao.TripDao
 import com.expensetracker.app.data.local.entity.AccountEntity
+import com.expensetracker.app.data.local.entity.AutoLogRuleEntity
 import com.expensetracker.app.data.local.entity.BudgetEntity
 import com.expensetracker.app.data.local.entity.CategoryEntity
 import com.expensetracker.app.data.local.entity.DailyCheckInEntity
 import com.expensetracker.app.data.local.entity.FxRateCacheEntity
 import com.expensetracker.app.data.local.entity.GoalContributionEntity
+import com.expensetracker.app.data.local.entity.GroupEntity
+import com.expensetracker.app.data.local.entity.GroupExpenseSplitEntity
+import com.expensetracker.app.data.local.entity.GroupMemberEntity
+import com.expensetracker.app.data.local.entity.InvestmentHoldingEntity
 import com.expensetracker.app.data.local.entity.LoanEntity
 import com.expensetracker.app.data.local.entity.LoanPaymentEntity
+import com.expensetracker.app.data.local.entity.PendingCaptureEntity
+import com.expensetracker.app.data.local.entity.ReceiptLineItemEntity
 import com.expensetracker.app.data.local.entity.RecurringRuleEntity
 import com.expensetracker.app.data.local.entity.SavingsGoalEntity
 import com.expensetracker.app.data.local.entity.TagEntity
@@ -51,8 +63,15 @@ import com.expensetracker.app.data.local.entity.TripEntity
         LoanPaymentEntity::class,
         TripEntity::class,
         FxRateCacheEntity::class,
+        ReceiptLineItemEntity::class,
+        AutoLogRuleEntity::class,
+        PendingCaptureEntity::class,
+        GroupEntity::class,
+        GroupMemberEntity::class,
+        GroupExpenseSplitEntity::class,
+        InvestmentHoldingEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 @TypeConverters(RoomConverters::class)
@@ -68,6 +87,11 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun loanDao(): LoanDao
     abstract fun tripDao(): TripDao
     abstract fun fxRateDao(): FxRateDao
+    abstract fun receiptLineItemDao(): ReceiptLineItemDao
+    abstract fun autoLogRuleDao(): AutoLogRuleDao
+    abstract fun pendingCaptureDao(): PendingCaptureDao
+    abstract fun groupDao(): GroupDao
+    abstract fun investmentHoldingDao(): InvestmentHoldingDao
 
     companion object {
         private const val DATABASE_NAME = "thb_expenses.db"
@@ -242,6 +266,135 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `receipt_line_items` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `transactionId` INTEGER NOT NULL,
+                        `itemName` TEXT NOT NULL,
+                        `quantity` REAL NOT NULL,
+                        `unitPriceMinor` INTEGER NOT NULL,
+                        `totalMinor` INTEGER NOT NULL,
+                        FOREIGN KEY(`transactionId`) REFERENCES `transactions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_receipt_line_items_transactionId` ON `receipt_line_items` (`transactionId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `auto_log_rules` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `packageName` TEXT,
+                        `merchantPattern` TEXT NOT NULL,
+                        `action` TEXT NOT NULL,
+                        `defaultCategoryId` INTEGER,
+                        `defaultSubCategoryId` INTEGER,
+                        `defaultAccountId` INTEGER,
+                        `isEnabled` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_auto_log_rules_isEnabled` ON `auto_log_rules` (`isEnabled`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_auto_log_rules_packageName` ON `auto_log_rules` (`packageName`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `pending_captures` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `source` TEXT NOT NULL,
+                        `sourcePackage` TEXT,
+                        `rawText` TEXT NOT NULL,
+                        `detectedType` TEXT NOT NULL,
+                        `amountMinor` INTEGER NOT NULL,
+                        `currencyCode` TEXT NOT NULL,
+                        `merchantName` TEXT,
+                        `suggestedCategoryId` INTEGER,
+                        `suggestedAccountId` INTEGER,
+                        `timestampMillis` INTEGER NOT NULL,
+                        `receiptImagePath` TEXT,
+                        `duplicateOfTransactionId` INTEGER,
+                        `fingerprintHash` TEXT NOT NULL,
+                        `status` TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_captures_status` ON `pending_captures` (`status`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_captures_fingerprintHash` ON `pending_captures` (`fingerprintHash`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_captures_timestampMillis` ON `pending_captures` (`timestampMillis`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `expense_groups` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `currencyCode` TEXT NOT NULL,
+                        `isArchived` INTEGER NOT NULL,
+                        `note` TEXT,
+                        `createdAtMillis` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_expense_groups_isArchived` ON `expense_groups` (`isArchived`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `group_members` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `groupId` INTEGER NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `isSelf` INTEGER NOT NULL,
+                        FOREIGN KEY(`groupId`) REFERENCES `expense_groups`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_group_members_groupId` ON `group_members` (`groupId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `group_expense_splits` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `groupId` INTEGER NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `totalAmountMinor` INTEGER NOT NULL,
+                        `paidByMemberId` INTEGER NOT NULL,
+                        `memberId` INTEGER NOT NULL,
+                        `shareMinor` INTEGER NOT NULL,
+                        `isSettled` INTEGER NOT NULL,
+                        `transactionId` INTEGER,
+                        `countOnlyMyShareInBudget` INTEGER NOT NULL,
+                        `timestampMillis` INTEGER NOT NULL,
+                        FOREIGN KEY(`groupId`) REFERENCES `expense_groups`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(`memberId`) REFERENCES `group_members`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_group_expense_splits_groupId` ON `group_expense_splits` (`groupId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_group_expense_splits_paidByMemberId` ON `group_expense_splits` (`paidByMemberId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_group_expense_splits_memberId` ON `group_expense_splits` (`memberId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_group_expense_splits_transactionId` ON `group_expense_splits` (`transactionId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_group_expense_splits_timestampMillis` ON `group_expense_splits` (`timestampMillis`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `investment_holdings` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `quantity` REAL NOT NULL,
+                        `currentValueMinor` INTEGER NOT NULL,
+                        `costBasisMinor` INTEGER NOT NULL,
+                        `currencyCode` TEXT NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_investment_holdings_kind` ON `investment_holdings` (`kind`)")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -249,7 +402,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     DATABASE_NAME,
                 )
-                    .addMigrations(MIGRATION_3_4)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
                     .addCallback(
                         object : Callback() {
                             override fun onCreate(db: SupportSQLiteDatabase) {

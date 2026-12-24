@@ -167,6 +167,8 @@ private class MinimalTxDao : TransactionDao {
     override fun observeTransactionsWithDetailsBetween(startInclusive: Long, endExclusive: Long): Flow<List<TransactionWithDetails>> = MutableStateFlow(emptyList())
     override suspend fun getTransactionsWithDetailsBetweenSync(startInclusive: Long, endExclusive: Long): List<TransactionWithDetails> = emptyList()
     override suspend fun getAllTransactionsWithDetailsSync(): List<TransactionWithDetails> = emptyList()
+    override suspend fun getByIdSync(id: Long): TransactionEntity? = txs.firstOrNull { it.id == id }
+    override suspend fun countByReceiptImagePath(path: String): Int = txs.count { it.receiptImagePath == path }
     override suspend fun getAllTransactionsSync(): List<TransactionEntity> = txs.toList()
     override suspend fun getAllSplitsSync(): List<TransactionSplitEntity> = emptyList()
     override suspend fun getAllTagCrossRefsSync(): List<TransactionTagCrossRef> = emptyList()

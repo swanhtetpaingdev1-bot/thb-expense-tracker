@@ -1,8 +1,10 @@
 package com.expensetracker.app.data.repository
 
 import com.expensetracker.app.data.local.SeedDefaults
+import com.expensetracker.app.data.local.dao.ReceiptLineItemDao
 import com.expensetracker.app.data.local.dao.TagDao
 import com.expensetracker.app.data.local.dao.TransactionDao
+import com.expensetracker.app.data.local.entity.ReceiptLineItemEntity
 import com.expensetracker.app.data.local.entity.TagEntity
 import com.expensetracker.app.data.local.entity.TransactionEntity
 import com.expensetracker.app.data.local.entity.TransactionSplitEntity
@@ -28,6 +30,13 @@ data class SplitDraft(
     val note: String? = null,
 )
 
+data class ReceiptLineDraft(
+    val itemName: String,
+    val quantity: Double = 1.0,
+    val unitPriceMinor: Long,
+    val totalMinor: Long,
+)
+
 data class SmartSuggestion(
     val key: String,
     val label: String,
@@ -51,9 +60,11 @@ class TransactionRepository(
     private val tagDao: TagDao,
     private val streakRepository: StreakRepository,
     private val preferencesRepository: UserPreferencesRepository,
+    private val receiptLineItemDao: ReceiptLineItemDao? = null,
     private val runInTransaction: suspend (suspend () -> Unit) -> Unit = { block -> block() },
     private val onWidgetRefresh: suspend () -> Unit = {},
     private val onPostSaveAlertCheck: suspend () -> Unit = {},
+    private val onCleanupReceiptFile: suspend (String) -> Unit = {},
 ) {
     fun observeAllTransactionsWithDetails(): Flow<List<TransactionWithDetails>> =
         transactionDao.observeAllTransactionsWithDetails()
@@ -155,6 +166,8 @@ class TransactionRepository(
         originalAmountMinor: Long? = null,
         exchangeRate: Double? = null,
         tripId: Long? = null,
+        receiptImagePath: String? = null,
+        receiptLineItems: List<ReceiptLineDraft> = emptyList(),
     ): Result<Long> {
         val result = runCatching {
             require(amountMinor > 0L) { "Amount must be greater than zero" }
@@ -185,6 +198,13 @@ class TransactionRepository(
                 }
             }
 
+            val cleanReceiptPath = receiptImagePath?.trim()?.takeIf { it.isNotEmpty() }
+            val previousReceiptPath = if (existingId > 0L) {
+                transactionDao.getByIdSync(existingId)?.receiptImagePath
+            } else {
+                null
+            }
+
             val cleanOrigCur = originalCurrencyCode?.trim()?.uppercase()?.takeIf { it.isNotEmpty() && !it.equals(currencyCode, ignoreCase = true) }
             val txEntity = TransactionEntity(
                 id = existingId,
@@ -208,6 +228,7 @@ class TransactionRepository(
                 originalAmountMinor = if (cleanOrigCur != null) originalAmountMinor else null,
                 exchangeRate = if (cleanOrigCur != null) exchangeRate else null,
                 tripId = tripId,
+                receiptImagePath = cleanReceiptPath,
                 isSplit = isSplit && type == TransactionType.EXPENSE,
             )
 
@@ -217,6 +238,7 @@ class TransactionRepository(
                     transactionDao.updateTransaction(txEntity)
                     transactionDao.deleteSplitsForTransaction(existingId)
                     transactionDao.deleteTagCrossRefsForTransaction(existingId)
+                    receiptLineItemDao?.deleteForTransaction(existingId)
                 } else {
                     savedId = transactionDao.insertTransaction(txEntity)
                 }
@@ -241,6 +263,20 @@ class TransactionRepository(
                         },
                     )
                 }
+                val validLineItems = receiptLineItems.filter { it.itemName.isNotBlank() && it.totalMinor >= 0L }
+                if (validLineItems.isNotEmpty()) {
+                    receiptLineItemDao?.insertAllReplace(
+                        validLineItems.map { item ->
+                            ReceiptLineItemEntity(
+                                transactionId = savedId,
+                                itemName = item.itemName.trim(),
+                                quantity = item.quantity.coerceAtLeast(0.01),
+                                unitPriceMinor = item.unitPriceMinor.coerceAtLeast(0L),
+                                totalMinor = item.totalMinor.coerceAtLeast(0L),
+                            )
+                        },
+                    )
+                }
                 // Optional companion transfer fee EXPENSE on new transfers, clearly tagged and excluded from streak double-count.
                 if (existingId == 0L && type == TransactionType.TRANSFER && transferFeeMinor > 0L) {
                     val feeLabel = buildTransferFeeNote(fromAccountName, toAccountName, cleanNote)
@@ -258,6 +294,10 @@ class TransactionRepository(
                         ),
                     )
                 }
+            }
+
+            if (previousReceiptPath != null && previousReceiptPath != cleanReceiptPath) {
+                onCleanupReceiptFile(previousReceiptPath)
             }
 
             val zoneId = ZoneId.systemDefault()
@@ -281,10 +321,13 @@ class TransactionRepository(
         return result
     }
 
-    suspend fun deleteTransaction(detail: TransactionWithDetails) {
+    suspend fun deleteTransaction(detail: TransactionWithDetails, deleteReceiptFile: Boolean = true) {
         val tx = detail.transaction
         runInTransaction {
             transactionDao.deleteTransaction(tx)
+        }
+        if (deleteReceiptFile && !tx.receiptImagePath.isNullOrBlank()) {
+            onCleanupReceiptFile(tx.receiptImagePath)
         }
         val zoneId = ZoneId.systemDefault()
         val date = Instant.ofEpochMilli(tx.timestampMillis).atZone(zoneId).toLocalDate()
@@ -301,6 +344,9 @@ class TransactionRepository(
             }
             if (detail.tags.isNotEmpty()) {
                 transactionDao.insertTagCrossRefs(detail.tags.map { TransactionTagCrossRef(id, it.id) })
+            }
+            if (detail.receiptLineItems.isNotEmpty()) {
+                receiptLineItemDao?.insertAllReplace(detail.receiptLineItems.map { it.copy(id = 0L, transactionId = id) })
             }
         }
         val zoneId = ZoneId.systemDefault()

@@ -19,6 +19,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -72,6 +74,7 @@ fun HomeScreen(
     onMarkNothingSpentToday: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenBudgets: () -> Unit,
+    onOpenCapture: () -> Unit,
     onAddTransaction: () -> Unit,
     onEditTransaction: (TransactionWithDetails) -> Unit,
     onDeleteTransaction: (TransactionWithDetails) -> Unit,
@@ -98,6 +101,21 @@ fun HomeScreen(
             TopAppBar(
                 title = { Text("THB Finance", style = MaterialTheme.typography.titleLarge) },
                 actions = {
+                    IconButton(onClick = onOpenCapture) {
+                        BadgedBox(
+                            badge = {
+                                if (uiState.pendingCaptures.isNotEmpty()) {
+                                    Badge { Text("${uiState.pendingCaptures.size}") }
+                                }
+                            },
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_capture),
+                                contentDescription = "Capture & Scan",
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
                     IconButton(onClick = onToggleHideBalances) {
                         Icon(
                             painter = painterResource(
@@ -140,6 +158,47 @@ fun HomeScreen(
                     onNext = onNextPeriod,
                     onCustomRangeSelected = onCustomRangeSelected,
                 )
+            }
+
+            if (uiState.pendingCaptures.isNotEmpty()) {
+                item(key = "capture_queue_banner") {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable(onClick = onOpenCapture),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_capture),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "${uiState.pendingCaptures.size} captured alert(s) waiting in Review Queue",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
+                            Text(
+                                text = "Review",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
             }
 
             item(key = "summary_header") {

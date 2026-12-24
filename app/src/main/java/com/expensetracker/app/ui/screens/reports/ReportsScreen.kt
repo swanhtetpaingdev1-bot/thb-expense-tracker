@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.expensetracker.app.R
 import com.expensetracker.app.data.local.entity.RecurringRuleEntity
+import com.expensetracker.app.domain.capture.LocalAskAnswer
 import com.expensetracker.app.domain.export.PdfReportExporter
 import com.expensetracker.app.domain.finance.MoneyFormatter
 import com.expensetracker.app.domain.finance.PeriodType
@@ -54,6 +55,7 @@ import com.expensetracker.app.domain.finance.RepeatChargeCandidate
 import com.expensetracker.app.ui.AppUiState
 import com.expensetracker.app.ui.components.CashFlowBars
 import com.expensetracker.app.ui.components.CategoryDonutChart
+import com.expensetracker.app.ui.components.LocalAskCard
 import com.expensetracker.app.ui.components.PeriodSwitcherBar
 import com.expensetracker.app.ui.theme.CategoryVisuals
 import kotlinx.coroutines.launch
@@ -71,6 +73,7 @@ fun ReportsScreen(
     onOpenManagePayees: () -> Unit,
     onCreateRuleFromRepeatCharge: (RepeatChargeCandidate, (Result<RecurringRuleEntity>) -> Unit) -> Unit,
     onExportPdfReport: (Uri, (Result<Int>) -> Unit) -> Unit,
+    onAskLocalFinance: (String) -> LocalAskAnswer,
 ) {
     val report = uiState.periodReport
     val flow = report.cashFlow
@@ -134,6 +137,10 @@ fun ReportsScreen(
                     onNext = onNextPeriod,
                     onCustomRangeSelected = onCustomRangeSelected,
                 )
+            }
+
+            item(key = "local_ask") {
+                LocalAskCard(onAsk = onAskLocalFinance)
             }
 
             // 1. Where did it go?
