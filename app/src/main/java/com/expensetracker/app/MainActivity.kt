@@ -24,6 +24,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -38,6 +39,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.expensetracker.app.data.local.entity.CaptureSource
 import com.expensetracker.app.data.repository.CaptureIngestResult
 import com.expensetracker.app.ui.AppViewModel
+import com.expensetracker.app.ui.navigation.OverlayBackStack
+import com.expensetracker.app.ui.navigation.OverlayRoute
 import com.expensetracker.app.ui.screens.addedit.AddEditTransactionScreen
 import com.expensetracker.app.ui.screens.capture.AutoLogSettingsScreen
 import com.expensetracker.app.ui.screens.capture.CaptureScreen
@@ -70,25 +73,10 @@ private enum class MainTab(val label: String) {
     SETTINGS("Settings"),
 }
 
-private enum class OverlayRoute {
-    NONE,
-    ADD_EDIT,
-    CAPTURE,
-    AUTO_LOG_SETTINGS,
-    CATCH_UP_WEEK,
-    POWER_SCORE,
-    MANAGE_CATEGORIES,
-    MANAGE_ACCOUNTS,
-    MANAGE_PAYEES,
-    FX_RATES,
-    BUDGETS,
-    RECURRING,
-    SAVINGS_GOALS,
-    LOANS,
-    TRIPS,
-    GROUPS,
-    FI_NET_WORTH,
-}
+private val OverlayStackSaver = listSaver<List<OverlayRoute>, String>(
+    save = { OverlayBackStack.encode(it) },
+    restore = { OverlayBackStack.decode(it) },
+)
 
 private data class IncomingSharePayload(
     val id: Long,
@@ -117,12 +105,40 @@ class MainActivity : ComponentActivity() {
             ) {
                 val lifecycleOwner = LocalLifecycleOwner.current
                 var currentTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
-                var overlayRoute by rememberSaveable { mutableStateOf(OverlayRoute.NONE) }
+                var overlayStack by rememberSaveable(stateSaver = OverlayStackSaver) {
+                    mutableStateOf(emptyList())
+                }
                 var editingTxId by rememberSaveable { mutableStateOf<Long?>(null) }
                 var editingCaptureId by rememberSaveable { mutableStateOf<Long?>(null) }
                 var initialAddDateEpochDay by rememberSaveable { mutableStateOf<Long?>(null) }
-                var addEditReturnRoute by rememberSaveable { mutableStateOf(OverlayRoute.NONE) }
                 var captureStatusBanner by rememberSaveable { mutableStateOf<String?>(null) }
+
+                val pushOverlay: (OverlayRoute) -> Unit = { route ->
+                    overlayStack = OverlayBackStack.push(overlayStack, route)
+                }
+                val popOverlay: () -> Unit = {
+                    val popped = OverlayBackStack.current(overlayStack)
+                    overlayStack = OverlayBackStack.pop(overlayStack)
+                    when (popped) {
+                        OverlayRoute.ADD_EDIT -> {
+                            editingTxId = null
+                            editingCaptureId = null
+                            initialAddDateEpochDay = null
+                        }
+                        OverlayRoute.CAPTURE -> {
+                            captureStatusBanner = null
+                        }
+                        else -> Unit
+                    }
+                }
+                val selectTab: (MainTab) -> Unit = { tab ->
+                    overlayStack = OverlayBackStack.clear()
+                    editingTxId = null
+                    editingCaptureId = null
+                    initialAddDateEpochDay = null
+                    captureStatusBanner = null
+                    currentTab = tab
+                }
 
                 val incomingShare by pendingShareState
                 LaunchedEffect(incomingShare?.id) {
@@ -131,7 +147,7 @@ class MainActivity : ComponentActivity() {
                     when {
                         payload.sharedImageUri != null -> {
                             captureStatusBanner = "Scanning shared receipt image on-device…"
-                            overlayRoute = OverlayRoute.CAPTURE
+                            overlayStack = OverlayBackStack.replaceRoot(OverlayRoute.CAPTURE)
                             viewModel.importAndScanReceiptUri(
                                 sourceUri = payload.sharedImageUri,
                                 tempCameraFile = null,
@@ -151,7 +167,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         !payload.sharedText.isNullOrBlank() -> {
-                            overlayRoute = OverlayRoute.CAPTURE
+                            overlayStack = OverlayBackStack.replaceRoot(OverlayRoute.CAPTURE)
                             viewModel.ingestPastedOrSharedText(
                                 rawText = payload.sharedText,
                                 source = CaptureSource.SHARE,
@@ -182,33 +198,15 @@ class MainActivity : ComponentActivity() {
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                 }
 
-                BackHandler(enabled = overlayRoute != OverlayRoute.NONE || currentTab != MainTab.HOME) {
-                    when {
-                        overlayRoute == OverlayRoute.AUTO_LOG_SETTINGS -> overlayRoute = OverlayRoute.CAPTURE
-                        overlayRoute == OverlayRoute.ADD_EDIT && editingCaptureId != null -> {
-                            editingCaptureId = null
-                            overlayRoute = OverlayRoute.CAPTURE
-                        }
-                        overlayRoute == OverlayRoute.ADD_EDIT && addEditReturnRoute != OverlayRoute.NONE -> {
-                            val target = addEditReturnRoute
-                            editingTxId = null
-                            initialAddDateEpochDay = null
-                            addEditReturnRoute = OverlayRoute.NONE
-                            overlayRoute = target
-                        }
-                        overlayRoute != OverlayRoute.NONE -> {
-                            overlayRoute = OverlayRoute.NONE
-                            editingTxId = null
-                            editingCaptureId = null
-                            initialAddDateEpochDay = null
-                            addEditReturnRoute = OverlayRoute.NONE
-                            captureStatusBanner = null
-                        }
-                        currentTab != MainTab.HOME -> currentTab = MainTab.HOME
+                BackHandler(enabled = overlayStack.isNotEmpty() || currentTab != MainTab.HOME) {
+                    if (overlayStack.isNotEmpty()) {
+                        popOverlay()
+                    } else if (currentTab != MainTab.HOME) {
+                        selectTab(MainTab.HOME)
                     }
                 }
 
-                when (overlayRoute) {
+                when (OverlayBackStack.current(overlayStack)) {
                     OverlayRoute.ADD_EDIT -> {
                         val editingDetail = editingTxId?.let { id ->
                             uiState.allTransactions.firstOrNull { it.transaction.id == id }
@@ -231,19 +229,7 @@ class MainActivity : ComponentActivity() {
                             primaryCurrencyCode = prefs.currencyCode,
                             trips = uiState.tripSummaries.map { it.trip },
                             fxRatesByPairKey = uiState.fxRatesByPairKey,
-                            onBack = {
-                                val cameFromCapture = editingCaptureId != null
-                                val returnTarget = addEditReturnRoute
-                                editingTxId = null
-                                editingCaptureId = null
-                                initialAddDateEpochDay = null
-                                addEditReturnRoute = OverlayRoute.NONE
-                                overlayRoute = when {
-                                    cameFromCapture -> OverlayRoute.CAPTURE
-                                    returnTarget != OverlayRoute.NONE -> returnTarget
-                                    else -> OverlayRoute.NONE
-                                }
-                            },
+                            onBack = popOverlay,
                             onCreateCategory = viewModel::createCategory,
                             onCreateTag = viewModel::createTag,
                             onImportAndScanReceipt = viewModel::importAndScanReceiptUri,
@@ -280,8 +266,7 @@ class MainActivity : ComponentActivity() {
                             onDelete = editingDetail?.let { detail ->
                                 {
                                     viewModel.deleteTransaction(detail, deleteReceiptFile = true)
-                                    overlayRoute = OverlayRoute.NONE
-                                    editingTxId = null
+                                    popOverlay()
                                 }
                             },
                         )
@@ -290,11 +275,8 @@ class MainActivity : ComponentActivity() {
                     OverlayRoute.CAPTURE -> CaptureScreen(
                         uiState = uiState,
                         initialStatusBanner = captureStatusBanner,
-                        onBack = {
-                            captureStatusBanner = null
-                            overlayRoute = OverlayRoute.NONE
-                        },
-                        onOpenAutoLogSettings = { overlayRoute = OverlayRoute.AUTO_LOG_SETTINGS },
+                        onBack = popOverlay,
+                        onOpenAutoLogSettings = { pushOverlay(OverlayRoute.AUTO_LOG_SETTINGS) },
                         onAskLocalFinance = viewModel::askLocalFinance,
                         onIngestPastedText = viewModel::ingestPastedOrSharedText,
                         onImportAndScanReceipt = viewModel::importAndScanReceiptUri,
@@ -302,7 +284,8 @@ class MainActivity : ComponentActivity() {
                         onEditCapture = { cap ->
                             editingTxId = null
                             editingCaptureId = cap.id
-                            overlayRoute = OverlayRoute.ADD_EDIT
+                            initialAddDateEpochDay = null
+                            pushOverlay(OverlayRoute.ADD_EDIT)
                         },
                         onMergeDuplicate = viewModel::mergePendingCaptureAsDuplicate,
                         onIgnoreCapture = viewModel::ignorePendingCapture,
@@ -311,7 +294,7 @@ class MainActivity : ComponentActivity() {
 
                     OverlayRoute.AUTO_LOG_SETTINGS -> AutoLogSettingsScreen(
                         uiState = uiState,
-                        onBack = { overlayRoute = OverlayRoute.CAPTURE },
+                        onBack = popOverlay,
                         onSetDuplicateWindowMinutes = viewModel::setDuplicateWindowMinutes,
                         onSaveRule = viewModel::saveAutoLogRule,
                         onToggleRuleEnabled = viewModel::toggleAutoLogRuleEnabled,
@@ -320,7 +303,7 @@ class MainActivity : ComponentActivity() {
 
                     OverlayRoute.MANAGE_CATEGORIES -> ManageCategoriesScreen(
                         categories = uiState.categories,
-                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onBack = popOverlay,
                         onCreateCategory = viewModel::createCategory,
                         onUpdateCategory = viewModel::updateCategory,
                         onMoveCategory = viewModel::moveCategory,
@@ -331,7 +314,7 @@ class MainActivity : ComponentActivity() {
                     OverlayRoute.MANAGE_ACCOUNTS -> ManageAccountsScreen(
                         accountsWithBalances = uiState.accountsWithBalances,
                         formatConfig = uiState.formatConfig,
-                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onBack = popOverlay,
                         onCreateAccount = viewModel::createAccount,
                         onUpdateAccount = viewModel::updateAccount,
                         onArchiveAccount = viewModel::archiveAccount,
@@ -339,19 +322,20 @@ class MainActivity : ComponentActivity() {
 
                     OverlayRoute.MANAGE_PAYEES -> ManagePayeesScreen(
                         uiState = uiState,
-                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onBack = popOverlay,
                         onRenamePayee = viewModel::renamePayee,
                         onMergePayees = viewModel::mergePayees,
                         onEditTransaction = { detail ->
                             editingTxId = detail.transaction.id
                             editingCaptureId = null
-                            overlayRoute = OverlayRoute.ADD_EDIT
+                            initialAddDateEpochDay = null
+                            pushOverlay(OverlayRoute.ADD_EDIT)
                         },
                     )
 
                     OverlayRoute.FX_RATES -> FxRatesScreen(
                         uiState = uiState,
-                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onBack = popOverlay,
                         onSetSecondaryCurrency = viewModel::setSecondaryCurrencyCode,
                         onRefreshRates = viewModel::refreshFxRates,
                         onSaveManualRate = viewModel::saveManualFxRate,
@@ -360,7 +344,7 @@ class MainActivity : ComponentActivity() {
 
                     OverlayRoute.BUDGETS -> BudgetsScreen(
                         uiState = uiState,
-                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onBack = popOverlay,
                         onSaveBudget = viewModel::saveBudget,
                         onDeleteBudget = viewModel::deleteBudget,
                         onSetMoneyPlanSplit = viewModel::setMoneyPlanSplit,
@@ -370,7 +354,7 @@ class MainActivity : ComponentActivity() {
 
                     OverlayRoute.RECURRING -> RecurringScreen(
                         uiState = uiState,
-                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onBack = popOverlay,
                         onSaveRule = viewModel::saveRecurringRule,
                         onTogglePaused = viewModel::toggleRecurringPaused,
                         onBackfillRule = viewModel::backfillRecurringRule,
@@ -379,7 +363,7 @@ class MainActivity : ComponentActivity() {
 
                     OverlayRoute.SAVINGS_GOALS -> SavingsGoalsScreen(
                         uiState = uiState,
-                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onBack = popOverlay,
                         onSaveGoal = viewModel::saveSavingsGoal,
                         onAddContribution = viewModel::addGoalContribution,
                         onMoveGoal = viewModel::moveSavingsGoal,
@@ -388,7 +372,7 @@ class MainActivity : ComponentActivity() {
 
                     OverlayRoute.LOANS -> LoansScreen(
                         uiState = uiState,
-                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onBack = popOverlay,
                         onSaveLoan = viewModel::saveLoan,
                         onRecordPayment = viewModel::recordLoanPayment,
                         onToggleClosed = viewModel::toggleLoanClosed,
@@ -397,39 +381,39 @@ class MainActivity : ComponentActivity() {
 
                     OverlayRoute.TRIPS -> TripsScreen(
                         uiState = uiState,
-                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onBack = popOverlay,
                         onSaveTrip = viewModel::saveTrip,
                         onToggleTripActive = viewModel::toggleTripActive,
                         onDeleteTrip = viewModel::deleteTrip,
                         onEditTransaction = { detail ->
                             editingTxId = detail.transaction.id
                             editingCaptureId = null
-                            overlayRoute = OverlayRoute.ADD_EDIT
+                            initialAddDateEpochDay = null
+                            pushOverlay(OverlayRoute.ADD_EDIT)
                         },
                     )
 
                     OverlayRoute.CATCH_UP_WEEK -> CatchUpWeekScreen(
                         uiState = uiState,
-                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onBack = popOverlay,
                         onAddForDate = { date ->
                             editingTxId = null
                             editingCaptureId = null
                             initialAddDateEpochDay = date.toEpochDay()
-                            addEditReturnRoute = OverlayRoute.CATCH_UP_WEEK
-                            overlayRoute = OverlayRoute.ADD_EDIT
+                            pushOverlay(OverlayRoute.ADD_EDIT)
                         },
                         onToggleNothingSpent = viewModel::toggleNothingSpentForDate,
                     )
 
                     OverlayRoute.POWER_SCORE -> PowerScoreScreen(
                         uiState = uiState,
-                        onBack = { overlayRoute = OverlayRoute.NONE },
-                        onOpenCatchUpWeek = { overlayRoute = OverlayRoute.CATCH_UP_WEEK },
+                        onBack = popOverlay,
+                        onOpenCatchUpWeek = { pushOverlay(OverlayRoute.CATCH_UP_WEEK) },
                     )
 
                     OverlayRoute.GROUPS -> GroupsScreen(
                         uiState = uiState,
-                        onBack = { overlayRoute = OverlayRoute.NONE },
+                        onBack = popOverlay,
                         onCreateGroup = viewModel::createGroup,
                         onToggleArchiveGroup = viewModel::toggleArchiveGroup,
                         onDeleteGroup = viewModel::deleteGroup,
@@ -445,21 +429,21 @@ class MainActivity : ComponentActivity() {
 
                     OverlayRoute.FI_NET_WORTH -> FiNetWorthScreen(
                         uiState = uiState,
-                        onBack = { overlayRoute = OverlayRoute.NONE },
-                        onOpenFxRates = { overlayRoute = OverlayRoute.FX_RATES },
+                        onBack = popOverlay,
+                        onOpenFxRates = { pushOverlay(OverlayRoute.FX_RATES) },
                         onSetIncludeLoans = viewModel::setFiIncludeLoansInNetWorth,
                         onSaveFiAssumptions = viewModel::setFiAssumptions,
                         onSaveHolding = viewModel::saveInvestmentHolding,
                         onDeleteHolding = viewModel::deleteInvestmentHolding,
                     )
 
-                    OverlayRoute.NONE -> Scaffold(
+                    null -> Scaffold(
                         contentWindowInsets = WindowInsets(0, 0, 0, 0),
                         bottomBar = {
                             NavigationBar {
                                 NavigationBarItem(
                                     selected = currentTab == MainTab.HOME,
-                                    onClick = { currentTab = MainTab.HOME },
+                                    onClick = { selectTab(MainTab.HOME) },
                                     icon = {
                                         Icon(
                                             painter = painterResource(R.drawable.ic_cat_home),
@@ -471,7 +455,7 @@ class MainActivity : ComponentActivity() {
                                 )
                                 NavigationBarItem(
                                     selected = currentTab == MainTab.TRANSACTIONS,
-                                    onClick = { currentTab = MainTab.TRANSACTIONS },
+                                    onClick = { selectTab(MainTab.TRANSACTIONS) },
                                     icon = {
                                         Icon(
                                             painter = painterResource(R.drawable.ic_list),
@@ -483,7 +467,7 @@ class MainActivity : ComponentActivity() {
                                 )
                                 NavigationBarItem(
                                     selected = currentTab == MainTab.PLAN,
-                                    onClick = { currentTab = MainTab.PLAN },
+                                    onClick = { selectTab(MainTab.PLAN) },
                                     icon = {
                                         Icon(
                                             painter = painterResource(R.drawable.ic_plan),
@@ -495,7 +479,7 @@ class MainActivity : ComponentActivity() {
                                 )
                                 NavigationBarItem(
                                     selected = currentTab == MainTab.REPORTS,
-                                    onClick = { currentTab = MainTab.REPORTS },
+                                    onClick = { selectTab(MainTab.REPORTS) },
                                     icon = {
                                         Icon(
                                             painter = painterResource(R.drawable.ic_chart),
@@ -507,7 +491,7 @@ class MainActivity : ComponentActivity() {
                                 )
                                 NavigationBarItem(
                                     selected = currentTab == MainTab.SETTINGS,
-                                    onClick = { currentTab = MainTab.SETTINGS },
+                                    onClick = { selectTab(MainTab.SETTINGS) },
                                     icon = {
                                         Icon(
                                             imageVector = Icons.Default.Settings,
@@ -534,22 +518,22 @@ class MainActivity : ComponentActivity() {
                                     onCustomRangeSelected = viewModel::setHomeCustomRange,
                                     onToggleHideBalances = viewModel::toggleHideBalances,
                                     onMarkNothingSpentToday = viewModel::markNothingSpentToday,
-                                    onOpenSettings = { currentTab = MainTab.SETTINGS },
-                                    onOpenBudgets = { overlayRoute = OverlayRoute.BUDGETS },
-                                    onOpenCapture = { overlayRoute = OverlayRoute.CAPTURE },
-                                    onOpenPowerScore = { overlayRoute = OverlayRoute.POWER_SCORE },
-                                    onOpenCatchUpWeek = { overlayRoute = OverlayRoute.CATCH_UP_WEEK },
+                                    onOpenSettings = { selectTab(MainTab.SETTINGS) },
+                                    onOpenBudgets = { pushOverlay(OverlayRoute.BUDGETS) },
+                                    onOpenCapture = { pushOverlay(OverlayRoute.CAPTURE) },
+                                    onOpenPowerScore = { pushOverlay(OverlayRoute.POWER_SCORE) },
+                                    onOpenCatchUpWeek = { pushOverlay(OverlayRoute.CATCH_UP_WEEK) },
                                     onAddTransaction = {
                                         editingTxId = null
                                         editingCaptureId = null
                                         initialAddDateEpochDay = null
-                                        addEditReturnRoute = OverlayRoute.NONE
-                                        overlayRoute = OverlayRoute.ADD_EDIT
+                                        pushOverlay(OverlayRoute.ADD_EDIT)
                                     },
                                     onEditTransaction = { detail ->
                                         editingTxId = detail.transaction.id
                                         editingCaptureId = null
-                                        overlayRoute = OverlayRoute.ADD_EDIT
+                                        initialAddDateEpochDay = null
+                                        pushOverlay(OverlayRoute.ADD_EDIT)
                                     },
                                     onDeleteTransaction = { detail ->
                                         // Keep receipt file on swipe-delete so Undo snackbar can restore it intact
@@ -564,14 +548,14 @@ class MainActivity : ComponentActivity() {
                                         editingTxId = null
                                         editingCaptureId = null
                                         initialAddDateEpochDay = null
-                                        addEditReturnRoute = OverlayRoute.NONE
-                                        overlayRoute = OverlayRoute.ADD_EDIT
+                                        pushOverlay(OverlayRoute.ADD_EDIT)
                                     },
-                                    onOpenCatchUpWeek = { overlayRoute = OverlayRoute.CATCH_UP_WEEK },
+                                    onOpenCatchUpWeek = { pushOverlay(OverlayRoute.CATCH_UP_WEEK) },
                                     onEditTransaction = { detail ->
                                         editingTxId = detail.transaction.id
                                         editingCaptureId = null
-                                        overlayRoute = OverlayRoute.ADD_EDIT
+                                        initialAddDateEpochDay = null
+                                        pushOverlay(OverlayRoute.ADD_EDIT)
                                     },
                                     onDeleteTransaction = { detail ->
                                         viewModel.deleteTransaction(detail, deleteReceiptFile = false)
@@ -584,15 +568,15 @@ class MainActivity : ComponentActivity() {
 
                                 MainTab.PLAN -> PlanningHubScreen(
                                     uiState = uiState,
-                                    onOpenBudgets = { overlayRoute = OverlayRoute.BUDGETS },
-                                    onOpenRecurring = { overlayRoute = OverlayRoute.RECURRING },
-                                    onOpenSavingsGoals = { overlayRoute = OverlayRoute.SAVINGS_GOALS },
-                                    onOpenLoans = { overlayRoute = OverlayRoute.LOANS },
-                                    onOpenAccountsAndPots = { overlayRoute = OverlayRoute.MANAGE_ACCOUNTS },
-                                    onOpenTrips = { overlayRoute = OverlayRoute.TRIPS },
-                                    onOpenGroups = { overlayRoute = OverlayRoute.GROUPS },
-                                    onOpenFiNetWorth = { overlayRoute = OverlayRoute.FI_NET_WORTH },
-                                    onOpenCatchUpWeek = { overlayRoute = OverlayRoute.CATCH_UP_WEEK },
+                                    onOpenBudgets = { pushOverlay(OverlayRoute.BUDGETS) },
+                                    onOpenRecurring = { pushOverlay(OverlayRoute.RECURRING) },
+                                    onOpenSavingsGoals = { pushOverlay(OverlayRoute.SAVINGS_GOALS) },
+                                    onOpenLoans = { pushOverlay(OverlayRoute.LOANS) },
+                                    onOpenAccountsAndPots = { pushOverlay(OverlayRoute.MANAGE_ACCOUNTS) },
+                                    onOpenTrips = { pushOverlay(OverlayRoute.TRIPS) },
+                                    onOpenGroups = { pushOverlay(OverlayRoute.GROUPS) },
+                                    onOpenFiNetWorth = { pushOverlay(OverlayRoute.FI_NET_WORTH) },
+                                    onOpenCatchUpWeek = { pushOverlay(OverlayRoute.CATCH_UP_WEEK) },
                                 )
 
                                 MainTab.REPORTS -> ReportsScreen(
@@ -601,23 +585,23 @@ class MainActivity : ComponentActivity() {
                                     onPreviousPeriod = { viewModel.shiftReportPeriod(-1) },
                                     onNextPeriod = { viewModel.shiftReportPeriod(1) },
                                     onCustomRangeSelected = viewModel::setReportCustomRange,
-                                    onOpenManagePayees = { overlayRoute = OverlayRoute.MANAGE_PAYEES },
+                                    onOpenManagePayees = { pushOverlay(OverlayRoute.MANAGE_PAYEES) },
                                     onCreateRuleFromRepeatCharge = viewModel::createRuleFromRepeatCharge,
                                     onExportPdfReport = { uri, onResult ->
                                         viewModel.exportPdfReportToUri(uri, useCurrentReportPeriod = true, onResult = onResult)
                                     },
                                     onAskLocalFinance = viewModel::askLocalFinance,
-                                    onOpenFiNetWorth = { overlayRoute = OverlayRoute.FI_NET_WORTH },
+                                    onOpenFiNetWorth = { pushOverlay(OverlayRoute.FI_NET_WORTH) },
                                 )
 
                                 MainTab.SETTINGS -> SettingsScreen(
                                     uiState = uiState,
-                                    onOpenManageCategories = { overlayRoute = OverlayRoute.MANAGE_CATEGORIES },
-                                    onOpenManageAccounts = { overlayRoute = OverlayRoute.MANAGE_ACCOUNTS },
-                                    onOpenManagePayees = { overlayRoute = OverlayRoute.MANAGE_PAYEES },
-                                    onOpenFxRates = { overlayRoute = OverlayRoute.FX_RATES },
-                                    onOpenCapture = { overlayRoute = OverlayRoute.CAPTURE },
-                                    onOpenAutoLogSettings = { overlayRoute = OverlayRoute.AUTO_LOG_SETTINGS },
+                                    onOpenManageCategories = { pushOverlay(OverlayRoute.MANAGE_CATEGORIES) },
+                                    onOpenManageAccounts = { pushOverlay(OverlayRoute.MANAGE_ACCOUNTS) },
+                                    onOpenManagePayees = { pushOverlay(OverlayRoute.MANAGE_PAYEES) },
+                                    onOpenFxRates = { pushOverlay(OverlayRoute.FX_RATES) },
+                                    onOpenCapture = { pushOverlay(OverlayRoute.CAPTURE) },
+                                    onOpenAutoLogSettings = { pushOverlay(OverlayRoute.AUTO_LOG_SETTINGS) },
                                     onSetHomeLayoutMode = viewModel::setHomeLayoutMode,
                                     onSetCarryOverBalance = viewModel::setCarryOverBalance,
                                     onSetCurrency = viewModel::setCurrency,

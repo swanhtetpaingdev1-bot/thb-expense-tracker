@@ -1,15 +1,16 @@
 package com.expensetracker.app.ui.components
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -37,7 +38,19 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.expensetracker.app.R
 import com.expensetracker.app.domain.capture.LocalAskAnswer
-import com.expensetracker.app.domain.capture.LocalAskEngine
+
+private data class QuickAskPreset(
+    val chipLabel: String,
+    val query: String,
+)
+
+private val quickAskPresets = listOf(
+    QuickAskPreset("Food this month", "How much on food this month?"),
+    QuickAskPreset("Top categories", "Top 3 categories this month"),
+    QuickAskPreset("Coffee last week", "Total coffee last week"),
+    QuickAskPreset("Cash flow", "Income vs expense this month"),
+    QuickAskPreset("Biggest expense", "Biggest expense this month"),
+)
 
 @Composable
 fun LocalAskCard(
@@ -61,10 +74,13 @@ fun LocalAskCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_ask),
                     contentDescription = null,
@@ -95,17 +111,18 @@ fun LocalAskCard(
                         Icon(Icons.Default.Search, contentDescription = "Ask")
                     }
                 },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                LocalAskEngine.sampleQueries.forEach { sample ->
+                items(quickAskPresets, key = { it.chipLabel }) { preset ->
                     AssistChip(
-                        onClick = { runQuery(sample) },
-                        label = { Text(sample) },
+                        onClick = { runQuery(preset.query) },
+                        label = { Text(preset.chipLabel, maxLines = 1) },
                     )
                 }
             }
@@ -113,7 +130,7 @@ fun LocalAskCard(
             val current = answer
             if (current != null) {
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                 ) {
