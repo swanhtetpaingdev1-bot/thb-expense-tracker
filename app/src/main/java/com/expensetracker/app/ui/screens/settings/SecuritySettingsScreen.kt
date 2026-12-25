@@ -155,7 +155,7 @@ fun SecuritySettingsScreen(
                                     text = if (lockActive) {
                                         "Active (${prefs.pinLength}-digit salted PBKDF2 PIN · 5 misses triggers 30s cooldown)"
                                     } else {
-                                        "Off by default. Require a 4–6 digit PIN to open THB Finance."
+                                        "Off by default. Require a 4–6 digit PIN to open Money Flow."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,

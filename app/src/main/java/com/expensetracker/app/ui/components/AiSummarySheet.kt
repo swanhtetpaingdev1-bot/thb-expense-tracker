@@ -233,7 +233,7 @@ fun AiSummarySheet(
                         AppLockManager.suppressNextAutoLock()
                         val send = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, "Personal Finance AI Summary")
+                            putExtra(Intent.EXTRA_SUBJECT, "Money Flow AI Summary")
                             putExtra(Intent.EXTRA_TEXT, generatedSummary)
                         }
                         context.startActivity(Intent.createChooser(send, "Share AI Summary"))
@@ -246,7 +246,7 @@ fun AiSummarySheet(
                 Button(
                     onClick = {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        clipboard?.setPrimaryClip(ClipData.newPlainText("Finance AI Summary", generatedSummary))
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("Money Flow AI Summary", generatedSummary))
                         onCopied("AI summary copied to clipboard (${selectedFormat.label})")
                         onDismiss()
                     },

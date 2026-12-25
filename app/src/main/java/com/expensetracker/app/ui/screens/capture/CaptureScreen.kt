@@ -319,7 +319,7 @@ fun CaptureScreen(
                             }
                         } else {
                             Text(
-                                text = "Tip: Share any bank alert text or receipt photo directly to THB Finance from another app. Non-Latin/Thai OCR line items can be edited inline.",
+                                text = "Tip: Share any bank alert text or receipt photo directly to Money Flow from another app. Non-Latin/Thai OCR line items can be edited inline.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

@@ -299,7 +299,7 @@ object AiSummaryBuilder {
             sb.append(DEFAULT_STARTER_PROMPT).append("\n\n")
         }
 
-        sb.append("# Personal Finance Summary\n")
+        sb.append("# Money Flow — Personal Finance Summary\n")
         sb.append("- **Period:** ").append(resolved.label).append('\n')
         sb.append("- **Transactions:** ").append(periodTxCount).append('\n')
         if (!options.percentagesOnly) {

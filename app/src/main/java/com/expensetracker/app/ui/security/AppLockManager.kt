@@ -171,7 +171,7 @@ object AppLockManager {
 
     fun showBiometricPrompt(
         activity: FragmentActivity,
-        title: String = "Unlock THB Finance",
+        title: String = "Unlock Money Flow",
         subtitle: String = "Verify with biometrics or use your PIN",
         onSuccess: () -> Unit,
         onFallbackToPin: (String?) -> Unit,

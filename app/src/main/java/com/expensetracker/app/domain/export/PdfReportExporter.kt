@@ -133,7 +133,7 @@ object PdfReportExporter {
 
         fun finishCurrentPage() {
             val page = currentPage ?: return
-            val footerText = "Page $pageNumber · THB Finance Local Report"
+            val footerText = "Page $pageNumber · Money Flow Local Report"
             page.canvas.drawText(footerText, MARGIN_X, PAGE_HEIGHT - 18f, mutedPaint)
             document.finishPage(page)
             currentPage = null
@@ -147,7 +147,7 @@ object PdfReportExporter {
         }
 
         fun drawReportHeader(periodLabel: String, generatedAt: String) {
-            canvas.drawText("THB Finance — Financial Report", MARGIN_X, y, titlePaint)
+            canvas.drawText("Money Flow — Financial Report", MARGIN_X, y, titlePaint)
             y += 18f
             canvas.drawText("Period: $periodLabel   ·   Generated: $generatedAt", MARGIN_X, y, subtitlePaint)
             y += 12f

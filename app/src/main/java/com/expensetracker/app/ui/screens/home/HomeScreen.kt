@@ -106,7 +106,7 @@ fun HomeScreen(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text("THB Finance", style = MaterialTheme.typography.titleLarge) },
+                title = { Text("Money Flow", style = MaterialTheme.typography.titleLarge) },
                 actions = {
                     IconButton(onClick = onOpenCapture) {
                         BadgedBox(

@@ -135,7 +135,7 @@ class BackupRepository(
                 "transactions" in element ||
                 "categories" in element,
         ) {
-            "File does not appear to be a THB Finance backup."
+            "File does not appear to be a Money Flow backup."
         }
         val payload = json.decodeFromString<AppBackupPayload>(stripped)
         require(payload.schemaVersion in 1..5) {
@@ -340,8 +340,8 @@ class BackupRepository(
             val send = Intent(Intent.ACTION_SEND).apply {
                 type = "text/csv"
                 putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "THB Finance CSV Export")
-                clipData = ClipData.newRawUri("THB Finance CSV", uri)
+                putExtra(Intent.EXTRA_SUBJECT, "Money Flow CSV Export")
+                clipData = ClipData.newRawUri("Money Flow CSV", uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             Intent.createChooser(send, "Share CSV").apply {

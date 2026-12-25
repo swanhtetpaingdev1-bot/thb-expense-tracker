@@ -55,7 +55,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun AppLockOverlay(
     prefs: UserPreferences,
-    title: String = "THB Finance Locked",
+    title: String = "Money Flow Locked",
     subtitle: String = "Enter your PIN to continue",
     onVerifyAndRecordAttempt: suspend (candidatePin: String) -> PinAttemptResult,
     onUnlockSuccess: () -> Unit,
@@ -101,7 +101,7 @@ fun AppLockOverlay(
         if (hostActivity != null && biometricReady) {
             AppLockManager.showBiometricPrompt(
                 activity = hostActivity,
-                title = "Unlock THB Finance",
+                title = "Unlock Money Flow",
                 subtitle = "Use fingerprint or face unlock, or tap Use PIN",
                 onSuccess = {
                     feedbackMessage = null

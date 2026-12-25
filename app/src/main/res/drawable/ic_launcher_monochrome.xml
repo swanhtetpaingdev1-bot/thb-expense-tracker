@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Monochrome Opposing Curves mark for Android 13+ themed icons -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M27,54 C31,34 51,26 70,37 C75,40 79,43 81,46 C82,48 80,51 77,50 C66,46 58,41 48,43 C40,45 36,51 34,57 C33,60 28,60 27,57 C26.7,56 26.8,55 27,54 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M81,54 C77,74 57,82 38,71 C33,68 29,65 27,62 C26,60 28,57 31,58 C42,62 50,67 60,65 C68,63 72,57 74,51 C75,48 80,48 81,51 C81.3,52 81.2,53 81,54 Z" />
+</vector>
