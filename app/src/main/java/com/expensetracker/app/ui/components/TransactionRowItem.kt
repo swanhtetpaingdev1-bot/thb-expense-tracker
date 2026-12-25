@@ -1,14 +1,17 @@
 package com.expensetracker.app.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -16,19 +19,28 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,76 +55,13 @@ import com.expensetracker.app.domain.finance.MoneyFormatter
 import com.expensetracker.app.domain.finance.PeriodWindowCalculator
 import com.expensetracker.app.domain.fx.FxConverter
 import com.expensetracker.app.ui.theme.CategoryVisuals
+import com.expensetracker.app.ui.theme.ExpenseTrackerTheme
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun SwipeableTransactionRow(
+private fun resolveTransactionDisplayTitle(
     detail: TransactionWithDetails,
     categoriesById: Map<Long, CategoryEntity>,
     accountsById: Map<Long, AccountEntity>,
-    formatConfig: MoneyFormatConfig,
-    showTransactionTime: Boolean,
-    secondaryCurrencyCode: String? = null,
-    secondaryCurrencyRate: Double? = null,
-    onClick: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val dismissState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            if (value == SwipeToDismissBoxValue.EndToStart) {
-                onDelete()
-                true
-            } else {
-                false
-            }
-        },
-    )
-
-    SwipeToDismissBox(
-        state = dismissState,
-        enableDismissFromStartToEnd = false,
-        enableDismissFromEndToStart = true,
-        backgroundContent = {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.errorContainer)
-                    .padding(horizontal = 20.dp),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Delete,
-                    contentDescription = "Delete",
-                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                )
-            }
-        },
-    ) {
-        TransactionRowCard(
-            detail = detail,
-            categoriesById = categoriesById,
-            accountsById = accountsById,
-            formatConfig = formatConfig,
-            showTransactionTime = showTransactionTime,
-            secondaryCurrencyCode = secondaryCurrencyCode,
-            secondaryCurrencyRate = secondaryCurrencyRate,
-            onClick = onClick,
-        )
-    }
-}
-
-@Composable
-fun TransactionRowCard(
-    detail: TransactionWithDetails,
-    categoriesById: Map<Long, CategoryEntity>,
-    accountsById: Map<Long, AccountEntity>,
-    formatConfig: MoneyFormatConfig,
-    showTransactionTime: Boolean,
-    secondaryCurrencyCode: String? = null,
-    secondaryCurrencyRate: Double? = null,
-    onClick: () -> Unit,
-) {
+): Pair<String, String> {
     val tx = detail.transaction
     val cat = when {
         tx.type == TransactionType.REFUND -> categoriesById[tx.refundForCategoryId ?: tx.categoryId]
@@ -120,24 +69,7 @@ fun TransactionRowCard(
     }
     val subCat = categoriesById[tx.subCategoryId]
     val account = accountsById[tx.accountId]
-
     val toAccount = tx.toAccountId?.let { accountsById[it] }
-
-    val iconRes = when {
-        tx.type == TransactionType.TRANSFER -> R.drawable.ic_transfer
-        tx.isSplit -> R.drawable.ic_split
-        tx.type == TransactionType.REFUND -> R.drawable.ic_refund
-        cat != null -> CategoryVisuals.iconResFor(cat.iconName)
-        else -> R.drawable.ic_other
-    }
-    val semantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
-    val accent = when {
-        tx.type == TransactionType.TRANSFER -> semantic.transfer
-        tx.type == TransactionType.INCOME -> semantic.income
-        tx.type == TransactionType.REFUND -> semantic.refund
-        cat != null -> CategoryVisuals.parseColorHex(cat.colorHex)
-        else -> MaterialTheme.colorScheme.primary
-    }
 
     val categoryDisplay = when {
         tx.type == TransactionType.TRANSFER -> {
@@ -158,6 +90,47 @@ fun TransactionRowCard(
             ?: tx.note?.takeIf { it.isNotBlank() }
             ?: categoryDisplay
     }
+    return title to categoryDisplay
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun TransactionRowCard(
+    detail: TransactionWithDetails,
+    categoriesById: Map<Long, CategoryEntity>,
+    accountsById: Map<Long, AccountEntity>,
+    formatConfig: MoneyFormatConfig,
+    showTransactionTime: Boolean,
+    secondaryCurrencyCode: String? = null,
+    secondaryCurrencyRate: Double? = null,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
+    val haptic = LocalHapticFeedback.current
+    val tx = detail.transaction
+    val cat = when {
+        tx.type == TransactionType.REFUND -> categoriesById[tx.refundForCategoryId ?: tx.categoryId]
+        else -> categoriesById[tx.categoryId]
+    }
+    val account = accountsById[tx.accountId]
+
+    val iconRes = when {
+        tx.type == TransactionType.TRANSFER -> R.drawable.ic_transfer
+        tx.isSplit -> R.drawable.ic_split
+        tx.type == TransactionType.REFUND -> R.drawable.ic_refund
+        cat != null -> CategoryVisuals.iconResFor(cat.iconName)
+        else -> R.drawable.ic_other
+    }
+    val semantic = ExpenseTrackerTheme.semanticColors
+    val accent = when {
+        tx.type == TransactionType.TRANSFER -> semantic.transfer
+        tx.type == TransactionType.INCOME -> semantic.income
+        tx.type == TransactionType.REFUND -> semantic.refund
+        cat != null -> CategoryVisuals.parseColorHex(cat.colorHex)
+        else -> MaterialTheme.colorScheme.primary
+    }
+
+    val (title, categoryDisplay) = resolveTransactionDisplayTitle(detail, categoriesById, accountsById)
 
     val timestampText = PeriodWindowCalculator.formatTransactionTimestamp(
         timestampMillis = tx.timestampMillis,
@@ -181,7 +154,13 @@ fun TransactionRowCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    (onLongClick ?: onClick)()
+                },
+            ),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 1.dp,
@@ -278,5 +257,167 @@ fun TransactionRowCard(
                 }
             }
         }
+    }
+}
+
+/**
+ * Shared tap / long-press transaction action sheet + delete confirmation dialog.
+ * Replaces swipe-to-delete so scrolling never triggers accidental deletes.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TransactionActionSheetHost(
+    actionTarget: TransactionWithDetails?,
+    categoriesById: Map<Long, CategoryEntity>,
+    accountsById: Map<Long, AccountEntity>,
+    formatConfig: MoneyFormatConfig,
+    showTransactionTime: Boolean,
+    onDismissActionSheet: () -> Unit,
+    onEdit: (TransactionWithDetails) -> Unit,
+    onConfirmDelete: (TransactionWithDetails) -> Unit,
+) {
+    var pendingDelete by remember { mutableStateOf<TransactionWithDetails?>(null) }
+
+    if (actionTarget != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val (title, categoryDisplay) = resolveTransactionDisplayTitle(actionTarget, categoriesById, accountsById)
+        val accountName = accountsById[actionTarget.transaction.accountId]?.name
+        val timestampText = PeriodWindowCalculator.formatTransactionTimestamp(
+            timestampMillis = actionTarget.transaction.timestampMillis,
+            hasTime = actionTarget.transaction.hasTime,
+            showTimePreference = showTransactionTime,
+        )
+        val amountFormatted = MoneyFormatter.format(actionTarget.transaction.amountMinor, formatConfig)
+
+        ModalBottomSheet(
+            onDismissRequest = onDismissActionSheet,
+            sheetState = sheetState,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 20.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = listOfNotNull(categoryDisplay, accountName, timestampText).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = amountFormatted,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            val chosen = actionTarget
+                            onDismissActionSheet()
+                            onEdit(chosen)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_edit),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Text(
+                        text = "Modify / Edit",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            pendingDelete = actionTarget
+                            onDismissActionSheet()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Text(
+                        text = "Delete",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+    }
+
+    val deleteTarget = pendingDelete
+    if (deleteTarget != null) {
+        val (title, _) = resolveTransactionDisplayTitle(deleteTarget, categoriesById, accountsById)
+        val amountFormatted = MoneyFormatter.format(deleteTarget.transaction.amountMinor, formatConfig, forceVisible = true)
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete this entry?") },
+            text = {
+                Text("Remove \"$title\" ($amountFormatted)? You can still undo immediately from the snackbar.")
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    onClick = {
+                        pendingDelete = null
+                        onConfirmDelete(deleteTarget)
+                    },
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }

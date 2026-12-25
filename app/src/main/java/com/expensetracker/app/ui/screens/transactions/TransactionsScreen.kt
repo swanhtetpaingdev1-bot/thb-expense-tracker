@@ -73,7 +73,8 @@ import com.expensetracker.app.data.repository.BackupRepository
 import com.expensetracker.app.domain.finance.MoneyFormatter
 import com.expensetracker.app.domain.finance.ReportCalculator
 import com.expensetracker.app.ui.AppUiState
-import com.expensetracker.app.ui.components.SwipeableTransactionRow
+import com.expensetracker.app.ui.components.TransactionActionSheetHost
+import com.expensetracker.app.ui.components.TransactionRowCard
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -118,6 +119,7 @@ fun TransactionsScreen(
     var showTagDialog by remember { mutableStateOf(false) }
     var showAmountDialog by remember { mutableStateOf(false) }
     var showDateDialog by remember { mutableStateOf(false) }
+    var actionTarget by remember { mutableStateOf<TransactionWithDetails?>(null) }
 
     val filteredList = remember(
         uiState.allTransactions,
@@ -320,8 +322,7 @@ fun TransactionsScreen(
                     onPrevMonth = { calendarMonth = calendarMonth.minusMonths(1) },
                     onNextMonth = { calendarMonth = calendarMonth.plusMonths(1) },
                     onSelectDay = { selectedCalendarDay = it },
-                    onEdit = onEditTransaction,
-                    onDelete = deleteWithUndo,
+                    onSelectTransaction = { actionTarget = it },
                 )
             } else {
                 LazyColumn(
@@ -364,7 +365,7 @@ fun TransactionsScreen(
                                 }
                             }
                             items(items = dayItems, key = { it.transaction.id }) { detail ->
-                                SwipeableTransactionRow(
+                                TransactionRowCard(
                                     detail = detail,
                                     categoriesById = uiState.categoriesById,
                                     accountsById = uiState.accountsById,
@@ -372,8 +373,8 @@ fun TransactionsScreen(
                                     showTransactionTime = uiState.preferences.showTransactionTime,
                                     secondaryCurrencyCode = uiState.preferences.secondaryCurrencyCode,
                                     secondaryCurrencyRate = uiState.secondaryCurrencyRate,
-                                    onClick = { onEditTransaction(detail) },
-                                    onDelete = { deleteWithUndo(detail) },
+                                    onClick = { actionTarget = detail },
+                                    onLongClick = { actionTarget = detail },
                                 )
                             }
                         }
@@ -515,6 +516,17 @@ fun TransactionsScreen(
             DateRangePicker(state = state, modifier = Modifier.weight(1f))
         }
     }
+
+    TransactionActionSheetHost(
+        actionTarget = actionTarget,
+        categoriesById = uiState.categoriesById,
+        accountsById = uiState.accountsById,
+        formatConfig = uiState.formatConfig,
+        showTransactionTime = uiState.preferences.showTransactionTime,
+        onDismissActionSheet = { actionTarget = null },
+        onEdit = onEditTransaction,
+        onConfirmDelete = deleteWithUndo,
+    )
 }
 
 @Composable
@@ -526,8 +538,7 @@ private fun CalendarMonthView(
     onPrevMonth: () -> Unit,
     onNextMonth: () -> Unit,
     onSelectDay: (LocalDate) -> Unit,
-    onEdit: (TransactionWithDetails) -> Unit,
-    onDelete: (TransactionWithDetails) -> Unit,
+    onSelectTransaction: (TransactionWithDetails) -> Unit,
 ) {
     val zoneId = ZoneId.systemDefault()
     val byDate = remember(transactions, month) {
@@ -638,7 +649,7 @@ private fun CalendarMonthView(
                 }
             } else {
                 items(items = selectedEntries, key = { it.transaction.id }) { detail ->
-                    SwipeableTransactionRow(
+                    TransactionRowCard(
                         detail = detail,
                         categoriesById = uiState.categoriesById,
                         accountsById = uiState.accountsById,
@@ -646,8 +657,8 @@ private fun CalendarMonthView(
                         showTransactionTime = uiState.preferences.showTransactionTime,
                         secondaryCurrencyCode = uiState.preferences.secondaryCurrencyCode,
                         secondaryCurrencyRate = uiState.secondaryCurrencyRate,
-                        onClick = { onEdit(detail) },
-                        onDelete = { onDelete(detail) },
+                        onClick = { onSelectTransaction(detail) },
+                        onLongClick = { onSelectTransaction(detail) },
                     )
                 }
             }
