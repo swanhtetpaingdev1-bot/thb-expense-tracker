@@ -432,7 +432,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             primaryCurrencyCode = core.prefs.currencyCode,
             ratesByPairKey = ratesByKey,
         )
-        val hasInvestmentsOrOpenLoans = extras.holdings.isNotEmpty() || loanSummaries.any { !it.loan.isClosed }
+        val hasInvestmentsOrOpenLoans = extras.holdings.isNotEmpty() || plan.loans.any { !it.loan.isClosed }
         val netWorthSummary = FiCalculator.computeNetWorth(
             accountsWithBalances = core.accounts,
             holdings = extras.holdings,
