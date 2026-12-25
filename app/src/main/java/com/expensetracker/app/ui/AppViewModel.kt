@@ -86,6 +86,8 @@ import com.expensetracker.app.domain.finance.RepeatChargeCandidate
 import com.expensetracker.app.domain.finance.ReportCalculator
 import com.expensetracker.app.domain.finance.ReportsInsights
 import com.expensetracker.app.domain.finance.SubscriptionSummary
+import com.expensetracker.app.domain.finance.TotalMoneyCalculator
+import com.expensetracker.app.domain.finance.TotalMoneySummary
 import com.expensetracker.app.domain.finance.TrailingMonthlyAverages
 import com.expensetracker.app.domain.finance.TripSummary
 import com.expensetracker.app.domain.finance.TripSummaryCalculator
@@ -159,6 +161,8 @@ data class AppUiState(
     val unloggedRecentDaysCount: Int = 0,
     val groupSummaries: List<GroupSummary> = emptyList(),
     val investmentHoldings: List<InvestmentHoldingEntity> = emptyList(),
+    val totalMoneySummary: TotalMoneySummary = TotalMoneySummary(),
+    val hasInvestmentsOrOpenLoans: Boolean = false,
     val netWorthSummary: NetWorthSummary = NetWorthSummary(),
     val trailingMonthlyAverages: TrailingMonthlyAverages = TrailingMonthlyAverages(),
 )
@@ -423,6 +427,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val unloggedRecentDaysCount = catchUpWeek.count { it.isUnlogged }
 
         val groupSummaries = extras.groups.map { GroupSettlementCalculator.summarizeGroup(it) }
+        val totalMoneySummary = TotalMoneyCalculator.compute(
+            accountsWithBalances = core.accounts,
+            primaryCurrencyCode = core.prefs.currencyCode,
+            ratesByPairKey = ratesByKey,
+        )
+        val hasInvestmentsOrOpenLoans = extras.holdings.isNotEmpty() || loanSummaries.any { !it.loan.isClosed }
         val netWorthSummary = FiCalculator.computeNetWorth(
             accountsWithBalances = core.accounts,
             holdings = extras.holdings,
@@ -479,6 +489,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             unloggedRecentDaysCount = unloggedRecentDaysCount,
             groupSummaries = groupSummaries,
             investmentHoldings = extras.holdings,
+            totalMoneySummary = totalMoneySummary,
+            hasInvestmentsOrOpenLoans = hasInvestmentsOrOpenLoans,
             netWorthSummary = netWorthSummary,
             trailingMonthlyAverages = trailingAverages,
         )

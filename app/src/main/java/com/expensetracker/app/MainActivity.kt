@@ -519,6 +519,8 @@ class MainActivity : ComponentActivity() {
                                     onToggleHideBalances = viewModel::toggleHideBalances,
                                     onMarkNothingSpentToday = viewModel::markNothingSpentToday,
                                     onOpenSettings = { selectTab(MainTab.SETTINGS) },
+                                    onOpenAccounts = { pushOverlay(OverlayRoute.MANAGE_ACCOUNTS) },
+                                    onOpenFiNetWorth = { pushOverlay(OverlayRoute.FI_NET_WORTH) },
                                     onOpenBudgets = { pushOverlay(OverlayRoute.BUDGETS) },
                                     onOpenCapture = { pushOverlay(OverlayRoute.CAPTURE) },
                                     onOpenPowerScore = { pushOverlay(OverlayRoute.POWER_SCORE) },
