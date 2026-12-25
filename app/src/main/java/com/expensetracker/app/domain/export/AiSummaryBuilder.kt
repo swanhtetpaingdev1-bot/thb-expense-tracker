@@ -188,6 +188,7 @@ object AiSummaryBuilder {
         }
         val flow = ReportCalculator.computeCashFlow(periodTx)
         val breakdown = ReportCalculator.computeExpenseBreakdown(periodTx, input.categoriesById)
+        val incomeBreakdown = ReportCalculator.computeIncomeBreakdown(periodTx, input.categoriesById)
 
         val activeBudgets = input.budgetStatuses.filter { !it.budget.isArchived }
         val activeRecurring = input.recurringRules.filter { !it.isPaused }
@@ -232,6 +233,7 @@ object AiSummaryBuilder {
                 expenseRatioPct = expenseRatioPct,
                 refundRatioPct = refundRatioPct,
                 breakdown = breakdown,
+                incomeBreakdown = incomeBreakdown,
                 activeBudgets = activeBudgets,
                 activeRecurring = activeRecurring,
                 activeGoals = activeGoals,
@@ -255,6 +257,7 @@ object AiSummaryBuilder {
                 expenseRatioPct = expenseRatioPct,
                 refundRatioPct = refundRatioPct,
                 breakdown = breakdown,
+                incomeBreakdown = incomeBreakdown,
                 activeBudgets = activeBudgets,
                 activeRecurring = activeRecurring,
                 activeGoals = activeGoals,
@@ -281,6 +284,7 @@ object AiSummaryBuilder {
         expenseRatioPct: BigDecimal?,
         refundRatioPct: BigDecimal?,
         breakdown: List<com.expensetracker.app.domain.finance.CategoryBreakdownRow>,
+        incomeBreakdown: List<com.expensetracker.app.domain.finance.CategoryBreakdownRow>,
         activeBudgets: List<BudgetStatus>,
         activeRecurring: List<RecurringRuleEntity>,
         activeGoals: List<SavingsGoalWithContributions>,
@@ -340,6 +344,32 @@ object AiSummaryBuilder {
                 }
                 for (sub in row.subCategories) {
                     val subPctOfTotal = computePercent(sub.netAmountMinor, flow.netExpenseMinor)
+                    if (options.percentagesOnly) {
+                        sb.append("  - ").append(sub.name).append(": ")
+                            .append(formatPercentOrDash(subPctOfTotal)).append(" of total\n")
+                    } else {
+                        sb.append("  - ").append(sub.name).append(": ")
+                            .append(fmtMoney(sub.netAmountMinor))
+                            .append(" (").append(formatPercentOrDash(subPctOfTotal)).append(")\n")
+                    }
+                }
+            }
+        }
+
+        // 2b. Income by Category + Sub-category (when income exists in period)
+        if (incomeBreakdown.isNotEmpty()) {
+            sb.append("\n## Income by Category\n")
+            for (row in incomeBreakdown) {
+                val catPct = computePercent(row.netAmountMinor, flow.totalIncomeMinor)
+                if (options.percentagesOnly) {
+                    sb.append("- **").append(row.name).append(":** ").append(formatPercentOrDash(catPct)).append('\n')
+                } else {
+                    sb.append("- **").append(row.name).append(":** ")
+                        .append(fmtMoney(row.netAmountMinor))
+                        .append(" (").append(formatPercentOrDash(catPct)).append(")\n")
+                }
+                for (sub in row.subCategories) {
+                    val subPctOfTotal = computePercent(sub.netAmountMinor, flow.totalIncomeMinor)
                     if (options.percentagesOnly) {
                         sb.append("  - ").append(sub.name).append(": ")
                             .append(formatPercentOrDash(subPctOfTotal)).append(" of total\n")
@@ -521,6 +551,7 @@ object AiSummaryBuilder {
         expenseRatioPct: BigDecimal?,
         refundRatioPct: BigDecimal?,
         breakdown: List<com.expensetracker.app.domain.finance.CategoryBreakdownRow>,
+        incomeBreakdown: List<com.expensetracker.app.domain.finance.CategoryBreakdownRow>,
         activeBudgets: List<BudgetStatus>,
         activeRecurring: List<RecurringRuleEntity>,
         activeGoals: List<SavingsGoalWithContributions>,
@@ -609,6 +640,45 @@ object AiSummaryBuilder {
                     }
                 },
             )
+
+            if (incomeBreakdown.isNotEmpty()) {
+                put(
+                    "incomeCategories",
+                    buildJsonArray {
+                        for (row in incomeBreakdown) {
+                            val catPct = computePercent(row.netAmountMinor, flow.totalIncomeMinor)
+                            add(
+                                buildJsonObject {
+                                    put("name", row.name)
+                                    if (!options.percentagesOnly) {
+                                        put("amount", MoneyFormatter.minorToPlainDecimal(row.netAmountMinor))
+                                    }
+                                    catPct?.let { put("percentOfTotalIncome", it.toDouble()) }
+                                    if (row.subCategories.isNotEmpty()) {
+                                        put(
+                                            "subCategories",
+                                            buildJsonArray {
+                                                for (sub in row.subCategories) {
+                                                    val subPct = computePercent(sub.netAmountMinor, flow.totalIncomeMinor)
+                                                    add(
+                                                        buildJsonObject {
+                                                            put("name", sub.name)
+                                                            if (!options.percentagesOnly) {
+                                                                put("amount", MoneyFormatter.minorToPlainDecimal(sub.netAmountMinor))
+                                                            }
+                                                            subPct?.let { put("percentOfTotalIncome", it.toDouble()) }
+                                                        },
+                                                    )
+                                                }
+                                            },
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    },
+                )
+            }
 
             if (activeBudgets.isNotEmpty()) {
                 put(

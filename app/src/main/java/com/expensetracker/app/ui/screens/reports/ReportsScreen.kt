@@ -29,6 +29,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -40,11 +43,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -56,6 +59,7 @@ import com.expensetracker.app.domain.export.PdfReportExporter
 import com.expensetracker.app.domain.finance.MoneyFormatter
 import com.expensetracker.app.domain.finance.PeriodType
 import com.expensetracker.app.domain.finance.RepeatChargeCandidate
+import com.expensetracker.app.domain.finance.ReportCalculator
 import com.expensetracker.app.ui.AppUiState
 import com.expensetracker.app.ui.components.AiSummarySheet
 import com.expensetracker.app.ui.components.CashFlowBars
@@ -64,9 +68,15 @@ import com.expensetracker.app.ui.components.LocalAskCard
 import com.expensetracker.app.ui.components.PeriodSwitcherBar
 import com.expensetracker.app.ui.security.AppLockManager
 import com.expensetracker.app.ui.theme.CategoryVisuals
+import com.expensetracker.app.ui.theme.ExpenseTrackerTheme
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private enum class BreakdownMode(val label: String) {
+    EXPENSE("Expense"),
+    INCOME("Income"),
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -89,6 +99,7 @@ fun ReportsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var showAiSummarySheet by remember { mutableStateOf(false) }
+    var breakdownMode by rememberSaveable { mutableStateOf(BreakdownMode.EXPENSE) }
 
     val pdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf"),
@@ -195,8 +206,28 @@ fun ReportsScreen(
                 }
             }
 
-            // 1. Where did it go?
+            // 1. Category Breakdown (Expense | Income)
             item(key = "where_did_it_go") {
+                val semantic = ExpenseTrackerTheme.semanticColors
+                val isIncomeView = breakdownMode == BreakdownMode.INCOME
+                val activeRows = if (isIncomeView) report.incomeBreakdown else report.expenseBreakdown
+                val activeTotalMinor = if (isIncomeView) flow.totalIncomeMinor else flow.netExpenseMinor
+                val incomePalette = listOf(
+                    semantic.income,
+                    MaterialTheme.colorScheme.primary,
+                    semantic.accentCyan,
+                    semantic.transfer,
+                    semantic.success,
+                )
+                val rowAccent: (Int, com.expensetracker.app.domain.finance.CategoryBreakdownRow) -> androidx.compose.ui.graphics.Color =
+                    { idx, row ->
+                        if (isIncomeView) {
+                            incomePalette[idx % incomePalette.size]
+                        } else {
+                            CategoryVisuals.parseColorHex(row.colorHex)
+                        }
+                    }
+
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(22.dp),
@@ -207,37 +238,55 @@ fun ReportsScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
-                            text = "Where did it go?",
+                            text = if (isIncomeView) "Where did it come from?" else "Where did it go?",
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        if (flow.totalRefundsMinor > 0L) {
-                            val refundSemantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
+                        Spacer(modifier = Modifier.height(10.dp))
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            BreakdownMode.entries.forEachIndexed { idx, mode ->
+                                SegmentedButton(
+                                    selected = breakdownMode == mode,
+                                    onClick = { breakdownMode = mode },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, BreakdownMode.entries.size),
+                                    label = { Text(mode.label) },
+                                )
+                            }
+                        }
+                        if (!isIncomeView && flow.totalRefundsMinor > 0L) {
                             Text(
                                 text = "Includes ${MoneyFormatter.format(flow.totalRefundsMinor, uiState.formatConfig)} in refunds subtracted from expense categories",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = refundSemantic.refund,
-                                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                                color = semantic.refund,
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                             )
                         }
                         Spacer(modifier = Modifier.height(14.dp))
                         CategoryDonutChart(
-                            rows = report.expenseBreakdown,
-                            totalNetExpenseMinor = flow.netExpenseMinor,
+                            rows = activeRows,
+                            totalNetExpenseMinor = activeTotalMinor,
                             formatConfig = uiState.formatConfig,
+                            centerLabel = if (isIncomeView) "Total Income" else "Net Spend",
+                            centerValueColor = if (isIncomeView) semantic.income else MaterialTheme.colorScheme.onSurface,
+                            sliceColorForRow = rowAccent,
                         )
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        if (report.expenseBreakdown.isEmpty()) {
+                        if (activeRows.isEmpty()) {
                             Text(
-                                text = "No net expenses in this period.",
+                                text = if (isIncomeView) {
+                                    "No income recorded in this period."
+                                } else {
+                                    "No net expenses in this period."
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                report.expenseBreakdown.forEach { row ->
-                                    val accent = CategoryVisuals.parseColorHex(row.colorHex)
+                                activeRows.forEachIndexed { idx, row ->
+                                    val accent = rowAccent(idx, row)
+                                    val pctInt = ReportCalculator.formatSharePercentInt(row.share)
                                     Column(modifier = Modifier.fillMaxWidth()) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
@@ -262,9 +311,10 @@ fun ReportsScreen(
                                                 modifier = Modifier.weight(1f),
                                             )
                                             Text(
-                                                text = "${(row.share * 100f).roundToInt()}% · ${MoneyFormatter.format(row.netAmountMinor, uiState.formatConfig)}",
+                                                text = "$pctInt% · ${MoneyFormatter.format(row.netAmountMinor, uiState.formatConfig)}",
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = FontWeight.SemiBold,
+                                                color = if (isIncomeView) semantic.income else MaterialTheme.colorScheme.onSurface,
                                             )
                                         }
                                         if (row.subCategories.isNotEmpty()) {

@@ -37,8 +37,14 @@ fun CategoryDonutChart(
     totalNetExpenseMinor: Long,
     formatConfig: MoneyFormatConfig,
     modifier: Modifier = Modifier,
+    centerLabel: String = "Net Spend",
+    centerValueColor: Color = MaterialTheme.colorScheme.onSurface,
+    sliceColorForRow: (index: Int, row: CategoryBreakdownRow) -> Color = { _, row ->
+        CategoryVisuals.parseColorHex(row.colorHex)
+    },
 ) {
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
+    val sliceColors = rows.mapIndexed { idx, row -> sliceColorForRow(idx, row) }
     Box(
         modifier = modifier.size(176.dp),
         contentAlignment = Alignment.Center,
@@ -61,10 +67,10 @@ fun CategoryDonutChart(
                 )
             } else {
                 var startAngle = -90f
-                rows.forEach { row ->
+                rows.forEachIndexed { idx, row ->
                     val sweep = (row.share * 360f).coerceAtLeast(2f)
                     drawArc(
-                        color = CategoryVisuals.parseColorHex(row.colorHex),
+                        color = sliceColors[idx],
                         startAngle = startAngle,
                         sweepAngle = sweep,
                         useCenter = false,
@@ -79,7 +85,7 @@ fun CategoryDonutChart(
 
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                text = "Net Spend",
+                text = centerLabel,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -87,7 +93,7 @@ fun CategoryDonutChart(
                 text = MoneyFormatter.format(totalNetExpenseMinor, formatConfig),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = centerValueColor,
                 maxLines = 1,
             )
         }

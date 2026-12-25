@@ -59,6 +59,7 @@ object PdfReportExporter {
                 writer.drawReportHeader(periodLabel, ZonedDateTime.now(zoneId).format(generatedFmt))
                 writer.drawSummaryBlock(report, safeConfig)
                 writer.drawCategoryBreakdown(report, safeConfig)
+                writer.drawIncomeBreakdown(report, safeConfig)
                 writer.drawTransactionTable(transactions, accountsById, categoriesById, safeConfig, zoneId)
                 writer.finishCurrentPage()
 
@@ -196,9 +197,9 @@ object PdfReportExporter {
                 return
             }
 
-            drawCategoryTableHeader()
+            drawCategoryTableHeader("Net Amount")
             for (row in report.expenseBreakdown) {
-                ensureSpace(18f) { drawCategoryTableHeader() }
+                ensureSpace(18f) { drawCategoryTableHeader("Net Amount") }
                 val pctStr = "${BigDecimal.valueOf(row.share.toDouble() * 100.0).setScale(1, RoundingMode.HALF_UP)}%"
                 val amtStr = MoneyFormatter.format(row.netAmountMinor, config, forceVisible = true)
                 canvas.drawText(truncate(row.name, 38), MARGIN_X, y, bodyPaint)
@@ -207,7 +208,7 @@ object PdfReportExporter {
                 y += 15f
 
                 for (sub in row.subCategories) {
-                    ensureSpace(15f) { drawCategoryTableHeader() }
+                    ensureSpace(15f) { drawCategoryTableHeader("Net Amount") }
                     val subAmt = MoneyFormatter.format(sub.netAmountMinor, config, forceVisible = true)
                     val subPct = "${BigDecimal.valueOf(sub.shareOfParent.toDouble() * 100.0).setScale(0, RoundingMode.HALF_UP)}%"
                     canvas.drawText("   ↳ ${truncate(sub.name, 34)}", MARGIN_X, y, mutedPaint)
@@ -219,9 +220,38 @@ object PdfReportExporter {
             y += 12f
         }
 
-        private fun drawCategoryTableHeader() {
+        fun drawIncomeBreakdown(report: PeriodReport, config: MoneyFormatConfig) {
+            if (report.incomeBreakdown.isEmpty()) return
+            ensureSpace(44f)
+            canvas.drawText("Income by Category & Sub-category", MARGIN_X, y, sectionPaint)
+            y += 16f
+
+            drawCategoryTableHeader("Amount")
+            for (row in report.incomeBreakdown) {
+                ensureSpace(18f) { drawCategoryTableHeader("Amount") }
+                val pctStr = "${BigDecimal.valueOf(row.share.toDouble() * 100.0).setScale(1, RoundingMode.HALF_UP)}%"
+                val amtStr = MoneyFormatter.format(row.netAmountMinor, config, forceVisible = true)
+                canvas.drawText(truncate(row.name, 38), MARGIN_X, y, bodyPaint)
+                drawRightAligned(amtStr, PAGE_WIDTH - MARGIN_X - 65f, y, bodyPaint)
+                drawRightAligned(pctStr, PAGE_WIDTH - MARGIN_X, y, bodyPaint)
+                y += 15f
+
+                for (sub in row.subCategories) {
+                    ensureSpace(15f) { drawCategoryTableHeader("Amount") }
+                    val subAmt = MoneyFormatter.format(sub.netAmountMinor, config, forceVisible = true)
+                    val subPct = "${BigDecimal.valueOf(sub.shareOfParent.toDouble() * 100.0).setScale(0, RoundingMode.HALF_UP)}%"
+                    canvas.drawText("   ↳ ${truncate(sub.name, 34)}", MARGIN_X, y, mutedPaint)
+                    drawRightAligned(subAmt, PAGE_WIDTH - MARGIN_X - 65f, y, mutedPaint)
+                    drawRightAligned(subPct, PAGE_WIDTH - MARGIN_X, y, mutedPaint)
+                    y += 14f
+                }
+            }
+            y += 12f
+        }
+
+        private fun drawCategoryTableHeader(amountHeader: String = "Net Amount") {
             canvas.drawText("Category", MARGIN_X, y, headerPaint)
-            drawRightAligned("Net Amount", PAGE_WIDTH - MARGIN_X - 65f, y, headerPaint)
+            drawRightAligned(amountHeader, PAGE_WIDTH - MARGIN_X - 65f, y, headerPaint)
             drawRightAligned("Share", PAGE_WIDTH - MARGIN_X, y, headerPaint)
             y += 5f
             canvas.drawLine(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y, linePaint)
