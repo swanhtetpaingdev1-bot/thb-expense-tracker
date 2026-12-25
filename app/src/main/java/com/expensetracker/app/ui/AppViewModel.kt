@@ -34,6 +34,7 @@ import com.expensetracker.app.data.local.entity.TagEntity
 import com.expensetracker.app.data.local.entity.TransactionType
 import com.expensetracker.app.data.local.entity.TransactionWithDetails
 import com.expensetracker.app.data.local.entity.TripEntity
+import com.expensetracker.app.data.local.preferences.AutoLockTimeout
 import com.expensetracker.app.data.local.preferences.DecimalMode
 import com.expensetracker.app.data.local.preferences.HomeLayoutMode
 import com.expensetracker.app.data.local.preferences.TextSizeScale
@@ -41,6 +42,7 @@ import com.expensetracker.app.data.local.preferences.ThemePalette
 import com.expensetracker.app.data.local.preferences.UserPreferences
 import com.expensetracker.app.data.repository.AccountWithBalance
 import com.expensetracker.app.data.repository.AppContainer
+import com.expensetracker.app.data.repository.BackupFileInspection
 import com.expensetracker.app.data.repository.BackupRepository
 import com.expensetracker.app.data.repository.BackupRestoreStats
 import com.expensetracker.app.data.repository.CaptureIngestResult
@@ -56,6 +58,9 @@ import com.expensetracker.app.domain.capture.LocalAskEngine
 import com.expensetracker.app.domain.capture.ReceiptOcrProcessor
 import com.expensetracker.app.domain.capture.ReceiptOcrResult
 import com.expensetracker.app.domain.capture.ReceiptStorageHelper
+import com.expensetracker.app.domain.export.AiSummaryBuilder
+import com.expensetracker.app.domain.export.AiSummaryInput
+import com.expensetracker.app.domain.export.AiSummaryOptions
 import com.expensetracker.app.domain.export.PdfReportExporter
 import com.expensetracker.app.domain.finance.BudgetCalculator
 import com.expensetracker.app.domain.finance.BudgetStatus
@@ -93,6 +98,9 @@ import com.expensetracker.app.domain.finance.TripSummary
 import com.expensetracker.app.domain.finance.TripSummaryCalculator
 import com.expensetracker.app.domain.fx.FxConverter
 import com.expensetracker.app.domain.reminder.DailyReminderScheduler
+import com.expensetracker.app.domain.security.PinAttemptResult
+import com.expensetracker.app.domain.security.PinHasher
+import com.expensetracker.app.ui.security.AppLockManager
 import com.expensetracker.app.widget.WidgetUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -117,6 +125,7 @@ data class PeriodParams(
 )
 
 data class AppUiState(
+    val isPreferencesLoaded: Boolean = false,
     val preferences: UserPreferences = UserPreferences(),
     val formatConfig: MoneyFormatConfig = MoneyFormatConfig(),
     val accountsWithBalances: List<AccountWithBalance> = emptyList(),
@@ -449,6 +458,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
 
         AppUiState(
+            isPreferencesLoaded = true,
             preferences = core.prefs,
             formatConfig = fmtConfig,
             accountsWithBalances = core.accounts,
@@ -1458,5 +1468,188 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 targetAge = targetAge,
             )
         }
+    }
+
+    // ---- Phase 4A Encrypted Backup, AI Summary & App Lock ----
+
+    fun exportEncryptedBackupJsonToUri(
+        uri: Uri,
+        password: String,
+        onResult: (Result<Unit>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            onResult(
+                container.backupRepository.writeEncryptedJsonToUri(
+                    context = getApplication(),
+                    uri = uri,
+                    password = password,
+                ),
+            )
+        }
+    }
+
+    fun inspectBackupUri(
+        uri: Uri,
+        onResult: (Result<BackupFileInspection>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            onResult(container.backupRepository.inspectBackupUri(getApplication(), uri))
+        }
+    }
+
+    fun restorePlainBackupJsonText(
+        rawJson: String,
+        onResult: (Result<BackupRestoreStats>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            onResult(container.backupRepository.restoreBackupJson(rawJson))
+        }
+    }
+
+    fun restoreEncryptedBackupJsonText(
+        envelopeJson: String,
+        password: String,
+        onResult: (Result<BackupRestoreStats>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            onResult(container.backupRepository.restoreEncryptedBackupJson(envelopeJson, password))
+        }
+    }
+
+    fun buildAiSummary(options: AiSummaryOptions): String {
+        val state = uiState.value
+        val prefs = state.preferences
+        return AiSummaryBuilder.build(
+            input = AiSummaryInput(
+                allTransactions = state.allTransactions,
+                categoriesById = state.categoriesById,
+                accountsWithBalances = state.accountsWithBalances,
+                budgetStatuses = state.budgetStatuses,
+                recurringRules = state.recurringRules,
+                subscriptionSummary = state.subscriptionSummary,
+                savingsGoals = state.savingsGoals,
+                loanSummaries = state.loanSummaries,
+                investmentHoldings = state.investmentHoldings,
+                netWorthSummary = state.netWorthSummary,
+                trailingMonthlyAverages = state.trailingMonthlyAverages,
+                fiExpectedReturnPct = prefs.fiExpectedReturnPct,
+                fiSafeWithdrawalRatePct = prefs.fiSafeWithdrawalRatePct,
+                currencyCode = prefs.currencyCode,
+                formatConfig = state.formatConfig,
+                today = activeDate.value,
+                zoneId = ZoneId.systemDefault(),
+            ),
+            options = options,
+        )
+    }
+
+    fun setNewAppPin(
+        newPin: String,
+        onResult: (Result<Unit>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val res = runCatching {
+                require(PinHasher.isValidPinFormat(newPin)) { "PIN must be 4 to 6 digits." }
+                val record = withContext(Dispatchers.Default) { PinHasher.hashPin(newPin) }
+                // Keep the current session unlocked so enabling PIN doesn't cover Settings immediately
+                AppLockManager.markUnlockedForCurrentSession()
+                container.preferencesRepository.setPinLock(
+                    hashB64 = record.hashB64,
+                    saltB64 = record.saltB64,
+                    pinLength = record.pinLength,
+                )
+            }
+            onResult(res)
+        }
+    }
+
+    fun changeAppPin(
+        currentPin: String,
+        newPin: String,
+        onResult: (Result<Unit>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val res = runCatching {
+                val prefs = container.preferencesRepository.current()
+                val matches = withContext(Dispatchers.Default) {
+                    PinHasher.verifyPin(currentPin, prefs.pinHashB64, prefs.pinSaltB64)
+                }
+                require(matches) { "Current PIN is incorrect." }
+                require(PinHasher.isValidPinFormat(newPin)) { "New PIN must be 4 to 6 digits." }
+                val record = withContext(Dispatchers.Default) { PinHasher.hashPin(newPin) }
+                AppLockManager.markUnlockedForCurrentSession()
+                container.preferencesRepository.setPinLock(
+                    hashB64 = record.hashB64,
+                    saltB64 = record.saltB64,
+                    pinLength = record.pinLength,
+                )
+            }
+            onResult(res)
+        }
+    }
+
+    fun disableAppPin(
+        currentPin: String,
+        onResult: (Result<Unit>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val res = runCatching {
+                val prefs = container.preferencesRepository.current()
+                if (AppLockManager.isLockEffectivelyEnabled(prefs)) {
+                    val matches = withContext(Dispatchers.Default) {
+                        PinHasher.verifyPin(currentPin, prefs.pinHashB64, prefs.pinSaltB64)
+                    }
+                    require(matches) { "Current PIN is incorrect." }
+                }
+                container.preferencesRepository.disablePinLock()
+                AppLockManager.markUnlockedForCurrentSession()
+            }
+            onResult(res)
+        }
+    }
+
+    suspend fun verifyAndRecordPinAttempt(candidatePin: String): PinAttemptResult {
+        val prefs = container.preferencesRepository.current()
+        val now = System.currentTimeMillis()
+        val result = withContext(Dispatchers.Default) {
+            PinHasher.evaluateAttempt(
+                candidatePin = candidatePin,
+                storedHashB64 = prefs.pinHashB64,
+                storedSaltB64 = prefs.pinSaltB64,
+                currentFailedAttempts = prefs.pinFailedAttempts,
+                lockoutUntilEpochMillis = prefs.pinLockoutUntilEpochMillis,
+                nowEpochMillis = now,
+            )
+        }
+        when (result) {
+            PinAttemptResult.Success -> {
+                container.preferencesRepository.updatePinAttemptState(0, 0L)
+                AppLockManager.markUnlockedForCurrentSession()
+            }
+            is PinAttemptResult.WrongPin -> {
+                container.preferencesRepository.updatePinAttemptState(
+                    failedAttempts = result.failedAttempts,
+                    lockoutUntilEpochMillis = result.lockoutUntilEpochMillis,
+                )
+            }
+            is PinAttemptResult.LockedOut -> Unit
+        }
+        return result
+    }
+
+    fun setBiometricUnlockEnabled(enabled: Boolean) {
+        viewModelScope.launch { container.preferencesRepository.setBiometricUnlockEnabled(enabled) }
+    }
+
+    fun setAutoLockTimeout(timeout: AutoLockTimeout) {
+        viewModelScope.launch { container.preferencesRepository.setAutoLockTimeout(timeout) }
+    }
+
+    fun setRequireLockForQuickAdd(enabled: Boolean) {
+        viewModelScope.launch { container.preferencesRepository.setRequireLockForQuickAdd(enabled) }
+    }
+
+    fun setHideInAppSwitcher(enabled: Boolean) {
+        viewModelScope.launch { container.preferencesRepository.setHideInAppSwitcher(enabled) }
     }
 }

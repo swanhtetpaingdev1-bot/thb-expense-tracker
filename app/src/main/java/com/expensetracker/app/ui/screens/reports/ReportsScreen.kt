@@ -36,8 +36,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,15 +51,18 @@ import androidx.compose.ui.unit.dp
 import com.expensetracker.app.R
 import com.expensetracker.app.data.local.entity.RecurringRuleEntity
 import com.expensetracker.app.domain.capture.LocalAskAnswer
+import com.expensetracker.app.domain.export.AiSummaryOptions
 import com.expensetracker.app.domain.export.PdfReportExporter
 import com.expensetracker.app.domain.finance.MoneyFormatter
 import com.expensetracker.app.domain.finance.PeriodType
 import com.expensetracker.app.domain.finance.RepeatChargeCandidate
 import com.expensetracker.app.ui.AppUiState
+import com.expensetracker.app.ui.components.AiSummarySheet
 import com.expensetracker.app.ui.components.CashFlowBars
 import com.expensetracker.app.ui.components.CategoryDonutChart
 import com.expensetracker.app.ui.components.LocalAskCard
 import com.expensetracker.app.ui.components.PeriodSwitcherBar
+import com.expensetracker.app.ui.security.AppLockManager
 import com.expensetracker.app.ui.theme.CategoryVisuals
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -75,12 +81,14 @@ fun ReportsScreen(
     onExportPdfReport: (Uri, (Result<Int>) -> Unit) -> Unit,
     onAskLocalFinance: (String) -> LocalAskAnswer,
     onOpenFiNetWorth: () -> Unit = {},
+    onBuildAiSummary: (AiSummaryOptions) -> String = { "" },
 ) {
     val report = uiState.periodReport
     val flow = report.cashFlow
     val insights = uiState.reportInsights
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    var showAiSummarySheet by remember { mutableStateOf(false) }
 
     val pdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf"),
@@ -105,6 +113,13 @@ fun ReportsScreen(
             TopAppBar(
                 title = { Text("Reports & Insights", style = MaterialTheme.typography.titleLarge) },
                 actions = {
+                    IconButton(onClick = { showAiSummarySheet = true }) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_sparkles),
+                            contentDescription = "Copy AI Summary",
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                     IconButton(onClick = onOpenManagePayees) {
                         Icon(
                             painter = painterResource(R.drawable.ic_store),
@@ -112,7 +127,12 @@ fun ReportsScreen(
                             modifier = Modifier.size(22.dp),
                         )
                     }
-                    IconButton(onClick = { pdfLauncher.launch(PdfReportExporter.defaultPdfFileName()) }) {
+                    IconButton(
+                        onClick = {
+                            AppLockManager.suppressNextAutoLock()
+                            pdfLauncher.launch(PdfReportExporter.defaultPdfFileName())
+                        },
+                    ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_pdf),
                             contentDescription = "Export PDF Report",
@@ -474,7 +494,10 @@ fun ReportsScreen(
                                 Text("Stores & Prices", maxLines = 1)
                             }
                             OutlinedButton(
-                                onClick = { pdfLauncher.launch(PdfReportExporter.defaultPdfFileName()) },
+                                onClick = {
+                                    AppLockManager.suppressNextAutoLock()
+                                    pdfLauncher.launch(PdfReportExporter.defaultPdfFileName())
+                                },
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Icon(painterResource(R.drawable.ic_pdf), contentDescription = null, modifier = Modifier.size(16.dp))
@@ -482,9 +505,25 @@ fun ReportsScreen(
                                 Text("Export PDF", maxLines = 1)
                             }
                         }
+                        OutlinedButton(
+                            onClick = { showAiSummarySheet = true },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(painterResource(R.drawable.ic_sparkles), contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy AI Summary (Offline)", maxLines = 1)
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (showAiSummarySheet) {
+        AiSummarySheet(
+            onBuildSummary = onBuildAiSummary,
+            onDismiss = { showAiSummarySheet = false },
+            onCopied = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+        )
     }
 }

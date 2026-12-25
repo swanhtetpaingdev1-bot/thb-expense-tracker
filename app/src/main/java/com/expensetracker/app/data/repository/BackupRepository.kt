@@ -32,11 +32,13 @@ import com.expensetracker.app.data.local.entity.TransactionTagCrossRef
 import com.expensetracker.app.data.local.entity.TransactionType
 import com.expensetracker.app.data.local.entity.TransactionWithDetails
 import com.expensetracker.app.domain.export.CsvImportPresets
+import com.expensetracker.app.domain.export.EncryptedBackupCodec
 import com.expensetracker.app.domain.finance.MoneyFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
@@ -44,6 +46,16 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+enum class BackupFileKind {
+    PLAIN_JSON,
+    ENCRYPTED_V1,
+}
+
+data class BackupFileInspection(
+    val kind: BackupFileKind,
+    val rawText: String,
+)
 
 class BackupRepository(
     private val accountDao: AccountDao,
@@ -104,12 +116,36 @@ class BackupRepository(
     }
 
     /**
+     * Parses and validates a plain backup JSON payload before any DB table is cleared.
+     */
+    private fun parseAndValidatePayload(rawJson: String): AppBackupPayload {
+        val stripped = rawJson.removePrefix(UTF8_BOM).trim()
+        require(stripped.startsWith("{")) { "Backup file is not a valid JSON object." }
+        val element = json.parseToJsonElement(stripped)
+        require(element is JsonObject) { "Backup file is not a valid JSON object." }
+        require(
+            "schemaVersion" in element ||
+                "accounts" in element ||
+                "transactions" in element ||
+                "categories" in element,
+        ) {
+            "File does not appear to be a THB Finance backup."
+        }
+        val payload = json.decodeFromString<AppBackupPayload>(stripped)
+        require(payload.schemaVersion in 1..5) {
+            "Unsupported backup schema version: ${payload.schemaVersion}"
+        }
+        return payload
+    }
+
+    /**
      * FK-safe full JSON restore inside a single transaction (supports v3, v4, and v5 backups):
-     * Clears child-first and inserts parent-first while preserving original IDs.
+     * Validates JSON + schemaVersion BEFORE clearing any Room tables; clears child-first
+     * and inserts parent-first while preserving original IDs.
      */
     suspend fun restoreBackupJson(rawJson: String): Result<BackupRestoreStats> {
         val result = runCatching {
-            val payload = json.decodeFromString<AppBackupPayload>(rawJson)
+            val payload = parseAndValidatePayload(rawJson)
             val parentCategories = payload.categories.filter { it.parentCategoryId == null }
             val childCategories = payload.categories.filter { it.parentCategoryId != null }
 
@@ -189,6 +225,26 @@ class BackupRepository(
         return result
     }
 
+    /**
+     * Decrypts an encrypted `.enc.json` backup envelope on [Dispatchers.Default] and validates
+     * its JSON payload before entering [restoreBackupJson]. Wrong password or corrupted envelopes
+     * fail cleanly without touching any existing Room data.
+     */
+    suspend fun restoreEncryptedBackupJson(
+        envelopeJson: String,
+        password: String,
+    ): Result<BackupRestoreStats> {
+        val decrypted = runCatching {
+            withContext(Dispatchers.Default) {
+                EncryptedBackupCodec.decrypt(envelopeJson, password)
+            }
+        }
+        return decrypted.fold(
+            onSuccess = { plainJson -> restoreBackupJson(plainJson) },
+            onFailure = { Result.failure(it) },
+        )
+    }
+
     suspend fun writeJsonToUri(context: Context, uri: Uri): Result<Unit> = runCatching {
         withContext(Dispatchers.IO) {
             val content = exportBackupJson()
@@ -196,6 +252,38 @@ class BackupRepository(
                 ?: error("Unable to open output stream")
             stream.bufferedWriter(Charsets.UTF_8).use { it.write(content) }
         }
+    }
+
+    suspend fun writeEncryptedJsonToUri(
+        context: Context,
+        uri: Uri,
+        password: String,
+    ): Result<Unit> = runCatching {
+        val plainJson = exportBackupJson()
+        val encryptedEnvelope = withContext(Dispatchers.Default) {
+            EncryptedBackupCodec.encrypt(plainJson = plainJson, password = password)
+        }
+        withContext(Dispatchers.IO) {
+            val stream = context.contentResolver.openOutputStream(uri)
+                ?: error("Unable to open output stream")
+            stream.bufferedWriter(Charsets.UTF_8).use { it.write(encryptedEnvelope) }
+        }
+    }
+
+    suspend fun inspectBackupUri(context: Context, uri: Uri): Result<BackupFileInspection> = runCatching {
+        val rawText = withContext(Dispatchers.IO) {
+            val stream = context.contentResolver.openInputStream(uri)
+                ?: error("Unable to read selected backup file")
+            stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }
+        val kind = if (EncryptedBackupCodec.isEncryptedEnvelope(rawText)) {
+            BackupFileKind.ENCRYPTED_V1
+        } else {
+            // Validate plain JSON upfront so garbage files fail cleanly before confirmation
+            parseAndValidatePayload(rawText)
+            BackupFileKind.PLAIN_JSON
+        }
+        BackupFileInspection(kind = kind, rawText = rawText)
     }
 
     suspend fun readAndRestoreJsonFromUri(context: Context, uri: Uri): Result<BackupRestoreStats> {
@@ -435,6 +523,9 @@ class BackupRepository(
 
         fun defaultJsonFileName(date: LocalDate = LocalDate.now()): String =
             "thb_finance_backup_${date.format(dateFormatter)}.json"
+
+        fun defaultEncryptedJsonFileName(date: LocalDate = LocalDate.now()): String =
+            "thb_finance_backup_${date.format(dateFormatter)}.enc.json"
 
         fun defaultCsvFileName(date: LocalDate = LocalDate.now()): String =
             "thb_transactions_${date.format(dateFormatter)}.csv"

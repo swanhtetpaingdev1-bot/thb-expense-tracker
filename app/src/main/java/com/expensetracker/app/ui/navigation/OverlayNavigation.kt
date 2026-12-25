@@ -17,6 +17,7 @@ enum class OverlayRoute {
     TRIPS,
     GROUPS,
     FI_NET_WORTH,
+    SECURITY_SETTINGS,
 }
 
 /**

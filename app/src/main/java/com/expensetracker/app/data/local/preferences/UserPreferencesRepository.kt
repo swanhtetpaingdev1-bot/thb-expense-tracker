@@ -43,6 +43,12 @@ enum class ThemePalette(val label: String) {
     PLUM("Plum"),
 }
 
+enum class AutoLockTimeout(val label: String, val timeoutMillis: Long) {
+    IMMEDIATELY("Immediately", 0L),
+    ONE_MINUTE("1 min", 60_000L),
+    FIVE_MINUTES("5 min", 300_000L),
+}
+
 data class MoneyPlanPrefs(
     val needsPct: Int = 50,
     val wantsPct: Int = 30,
@@ -91,6 +97,17 @@ data class UserPreferences(
     val fiSafeWithdrawalRatePct: Double = 4.0,
     val fiCurrentAge: Int? = null,
     val fiTargetAge: Int? = null,
+    // Phase 4A Security & Privacy (stored in DataStore; zero Room schema changes)
+    val appLockEnabled: Boolean = false,
+    val pinHashB64: String? = null,
+    val pinSaltB64: String? = null,
+    val pinLength: Int = 4,
+    val biometricUnlockEnabled: Boolean = false,
+    val autoLockTimeout: AutoLockTimeout = AutoLockTimeout.IMMEDIATELY,
+    val requireLockForQuickAdd: Boolean = false,
+    val hideInAppSwitcher: Boolean = false,
+    val pinFailedAttempts: Int = 0,
+    val pinLockoutUntilEpochMillis: Long = 0L,
 )
 
 private val Context.userSettingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "user_settings")
@@ -129,6 +146,16 @@ class UserPreferencesRepository(private val context: Context) {
         val FI_SWR_PCT = doublePreferencesKey("fi_safe_withdrawal_rate_pct")
         val FI_CURRENT_AGE = intPreferencesKey("fi_current_age")
         val FI_TARGET_AGE = intPreferencesKey("fi_target_age")
+        val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
+        val PIN_HASH_B64 = stringPreferencesKey("pin_hash_b64")
+        val PIN_SALT_B64 = stringPreferencesKey("pin_salt_b64")
+        val PIN_LENGTH = intPreferencesKey("pin_length")
+        val BIOMETRIC_UNLOCK_ENABLED = booleanPreferencesKey("biometric_unlock_enabled")
+        val AUTO_LOCK_TIMEOUT = stringPreferencesKey("auto_lock_timeout")
+        val REQUIRE_LOCK_FOR_QUICK_ADD = booleanPreferencesKey("require_lock_for_quick_add")
+        val HIDE_IN_APP_SWITCHER = booleanPreferencesKey("hide_in_app_switcher")
+        val PIN_FAILED_ATTEMPTS = intPreferencesKey("pin_failed_attempts")
+        val PIN_LOCKOUT_UNTIL_MS = longPreferencesKey("pin_lockout_until_ms")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.userSettingsDataStore.data.map { prefs ->
@@ -171,6 +198,16 @@ class UserPreferencesRepository(private val context: Context) {
             fiSafeWithdrawalRatePct = prefs[Keys.FI_SWR_PCT] ?: 4.0,
             fiCurrentAge = prefs[Keys.FI_CURRENT_AGE],
             fiTargetAge = prefs[Keys.FI_TARGET_AGE],
+            appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
+            pinHashB64 = prefs[Keys.PIN_HASH_B64]?.takeIf { it.isNotBlank() },
+            pinSaltB64 = prefs[Keys.PIN_SALT_B64]?.takeIf { it.isNotBlank() },
+            pinLength = (prefs[Keys.PIN_LENGTH] ?: 4).coerceIn(4, 6),
+            biometricUnlockEnabled = prefs[Keys.BIOMETRIC_UNLOCK_ENABLED] ?: false,
+            autoLockTimeout = enumOrDefault(prefs[Keys.AUTO_LOCK_TIMEOUT], AutoLockTimeout.IMMEDIATELY),
+            requireLockForQuickAdd = prefs[Keys.REQUIRE_LOCK_FOR_QUICK_ADD] ?: false,
+            hideInAppSwitcher = prefs[Keys.HIDE_IN_APP_SWITCHER] ?: false,
+            pinFailedAttempts = (prefs[Keys.PIN_FAILED_ATTEMPTS] ?: 0).coerceAtLeast(0),
+            pinLockoutUntilEpochMillis = (prefs[Keys.PIN_LOCKOUT_UNTIL_MS] ?: 0L).coerceAtLeast(0L),
         )
     }
 
@@ -321,6 +358,51 @@ class UserPreferencesRepository(private val context: Context) {
             } else {
                 prefs[Keys.FI_TARGET_AGE] = targetAge.coerceIn(1, 120)
             }
+        }
+    }
+
+    suspend fun setPinLock(hashB64: String, saltB64: String, pinLength: Int) {
+        context.userSettingsDataStore.edit { prefs ->
+            prefs[Keys.APP_LOCK_ENABLED] = true
+            prefs[Keys.PIN_HASH_B64] = hashB64
+            prefs[Keys.PIN_SALT_B64] = saltB64
+            prefs[Keys.PIN_LENGTH] = pinLength.coerceIn(4, 6)
+            prefs[Keys.PIN_FAILED_ATTEMPTS] = 0
+            prefs[Keys.PIN_LOCKOUT_UNTIL_MS] = 0L
+        }
+    }
+
+    suspend fun disablePinLock() {
+        context.userSettingsDataStore.edit { prefs ->
+            prefs[Keys.APP_LOCK_ENABLED] = false
+            prefs[Keys.BIOMETRIC_UNLOCK_ENABLED] = false
+            prefs.remove(Keys.PIN_HASH_B64)
+            prefs.remove(Keys.PIN_SALT_B64)
+            prefs[Keys.PIN_FAILED_ATTEMPTS] = 0
+            prefs[Keys.PIN_LOCKOUT_UNTIL_MS] = 0L
+        }
+    }
+
+    suspend fun setBiometricUnlockEnabled(enabled: Boolean) {
+        context.userSettingsDataStore.edit { it[Keys.BIOMETRIC_UNLOCK_ENABLED] = enabled }
+    }
+
+    suspend fun setAutoLockTimeout(timeout: AutoLockTimeout) {
+        context.userSettingsDataStore.edit { it[Keys.AUTO_LOCK_TIMEOUT] = timeout.name }
+    }
+
+    suspend fun setRequireLockForQuickAdd(enabled: Boolean) {
+        context.userSettingsDataStore.edit { it[Keys.REQUIRE_LOCK_FOR_QUICK_ADD] = enabled }
+    }
+
+    suspend fun setHideInAppSwitcher(enabled: Boolean) {
+        context.userSettingsDataStore.edit { it[Keys.HIDE_IN_APP_SWITCHER] = enabled }
+    }
+
+    suspend fun updatePinAttemptState(failedAttempts: Int, lockoutUntilEpochMillis: Long) {
+        context.userSettingsDataStore.edit { prefs ->
+            prefs[Keys.PIN_FAILED_ATTEMPTS] = failedAttempts.coerceAtLeast(0)
+            prefs[Keys.PIN_LOCKOUT_UNTIL_MS] = lockoutUntilEpochMillis.coerceAtLeast(0L)
         }
     }
 

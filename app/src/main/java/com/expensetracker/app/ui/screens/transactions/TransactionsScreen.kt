@@ -212,7 +212,12 @@ fun TransactionsScreen(
                             modifier = Modifier.size(22.dp),
                         )
                     }
-                    IconButton(onClick = { csvLauncher.launch(BackupRepository.defaultCsvFileName()) }) {
+                    IconButton(
+                        onClick = {
+                            com.expensetracker.app.ui.security.AppLockManager.suppressNextAutoLock()
+                            csvLauncher.launch(BackupRepository.defaultCsvFileName())
+                        },
+                    ) {
                         Icon(painterResource(R.drawable.ic_save_file), contentDescription = "Export filtered CSV")
                     }
                 },

@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.horizontalScroll
@@ -60,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.expensetracker.app.data.local.SeedDefaults
@@ -71,13 +71,19 @@ import com.expensetracker.app.data.local.preferences.UserPreferences
 import com.expensetracker.app.data.repository.AppContainer
 import com.expensetracker.app.data.repository.CategoryRepository
 import com.expensetracker.app.domain.finance.MoneyFormatter
+import com.expensetracker.app.domain.security.PinAttemptResult
+import com.expensetracker.app.domain.security.PinHasher
 import com.expensetracker.app.ui.components.InlineCategoryDialog
+import com.expensetracker.app.ui.security.AppLockManager
+import com.expensetracker.app.ui.security.AppLockOverlay
 import com.expensetracker.app.ui.theme.CategoryVisuals
 import com.expensetracker.app.ui.theme.ExpenseTrackerTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-class QuickAddActivity : ComponentActivity() {
+class QuickAddActivity : FragmentActivity() {
     private var initialCategoryId by mutableLongStateOf(SeedDefaults.OTHER_EXPENSE_CATEGORY_ID)
     private var launchNonce by mutableIntStateOf(0)
     private var isSaving by mutableStateOf(false)
@@ -91,18 +97,72 @@ class QuickAddActivity : ComponentActivity() {
         lifecycleScope.launch { container.ensureSeeded() }
 
         setContent {
-            val prefs by container.preferencesRepository.preferencesFlow
-                .collectAsStateWithLifecycle(initialValue = UserPreferences())
+            val loadedPrefs by container.preferencesRepository.preferencesFlow
+                .collectAsStateWithLifecycle(initialValue = null)
             val categories by container.categoryRepository.observeCategories()
                 .collectAsStateWithLifecycle(initialValue = SeedDefaults.defaultParentCategories() + SeedDefaults.defaultSubCategories())
             val accounts by container.accountRepository.observeActiveAccounts()
                 .collectAsStateWithLifecycle(initialValue = SeedDefaults.defaultAccounts())
+
+            val prefs = loadedPrefs ?: return@setContent
+            var quickAddLocked by remember(launchNonce) {
+                mutableStateOf(AppLockManager.shouldLockQuickAdd(prefs))
+            }
+
+            LaunchedEffect(prefs.hideInAppSwitcher, quickAddLocked) {
+                AppLockManager.syncSecureWindowFlag(
+                    activity = this@QuickAddActivity,
+                    hideInAppSwitcher = prefs.hideInAppSwitcher,
+                    isCurrentlyLocked = quickAddLocked,
+                )
+            }
 
             ExpenseTrackerTheme(
                 palette = prefs.themePalette,
                 useDynamicColor = prefs.useDynamicColor,
                 textSizeScale = prefs.textSizeScale,
             ) {
+                if (quickAddLocked && AppLockManager.isLockEffectivelyEnabled(prefs)) {
+                    AppLockOverlay(
+                        prefs = prefs,
+                        title = "Unlock Quick Add",
+                        subtitle = "Enter your PIN or use biometrics to log an entry",
+                        onVerifyAndRecordAttempt = { candidatePin ->
+                            val currentPrefs = container.preferencesRepository.current()
+                            val result = withContext(Dispatchers.Default) {
+                                PinHasher.evaluateAttempt(
+                                    candidatePin = candidatePin,
+                                    storedHashB64 = currentPrefs.pinHashB64,
+                                    storedSaltB64 = currentPrefs.pinSaltB64,
+                                    currentFailedAttempts = currentPrefs.pinFailedAttempts,
+                                    lockoutUntilEpochMillis = currentPrefs.pinLockoutUntilEpochMillis,
+                                    nowEpochMillis = System.currentTimeMillis(),
+                                )
+                            }
+                            when (result) {
+                                PinAttemptResult.Success -> {
+                                    container.preferencesRepository.updatePinAttemptState(0, 0L)
+                                    AppLockManager.markUnlockedForCurrentSession()
+                                }
+                                is PinAttemptResult.WrongPin -> {
+                                    container.preferencesRepository.updatePinAttemptState(
+                                        failedAttempts = result.failedAttempts,
+                                        lockoutUntilEpochMillis = result.lockoutUntilEpochMillis,
+                                    )
+                                }
+                                is PinAttemptResult.LockedOut -> Unit
+                            }
+                            result
+                        },
+                        onUnlockSuccess = {
+                            AppLockManager.markUnlockedForCurrentSession()
+                            quickAddLocked = false
+                        },
+                        onCancelIfDismissible = ::closeOverlay,
+                    )
+                    return@ExpenseTrackerTheme
+                }
+
                 QuickAddBottomSheet(
                     categories = categories,
                     accounts = accounts,

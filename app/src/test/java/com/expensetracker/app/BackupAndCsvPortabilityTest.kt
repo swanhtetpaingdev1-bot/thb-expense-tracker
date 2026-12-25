@@ -388,6 +388,65 @@ class BackupAndCsvPortabilityTest {
         assertEquals(0, result.getOrThrow().receiptLineItemsRestored)
         assertEquals(0, result.getOrThrow().autoLogRulesRestored)
     }
+
+    @Test
+    fun encryptedBackupRestoreDoesNotWipeExistingDataOnWrongPasswordOrInvalidSchema() = runBlocking {
+        val trace = mutableListOf<String>()
+        val fakeAccounts = RecordingAccountDao(trace)
+        val fakeCategories = RecordingCategoryDao(trace)
+        val fakeTags = RecordingTagDao(trace)
+        val fakeTx = RecordingTransactionDao(trace)
+        val fakeCheckIns = RecordingDailyCheckInDao(trace)
+
+        fakeAccounts.items.addAll(SeedDefaults.defaultAccounts())
+        fakeCategories.items.addAll(SeedDefaults.defaultParentCategories())
+        fakeTx.txItems.add(
+            TransactionEntity(
+                id = 99L,
+                type = TransactionType.EXPENSE,
+                amountMinor = 25_000L,
+                accountId = SeedDefaults.CASH_ACCOUNT_ID,
+                categoryId = SeedDefaults.FOOD_CATEGORY_ID,
+                payeeName = "Existing Untouched Entry",
+            ),
+        )
+
+        val repo = BackupRepository(fakeAccounts, fakeCategories, fakeTags, fakeTx, fakeCheckIns)
+        val exportedPlain = repo.exportBackupJson()
+        val encrypted = com.expensetracker.app.domain.export.EncryptedBackupCodec.encrypt(
+            plainJson = exportedPlain,
+            password = "VaultPassword#2026",
+            iterations = 15_000,
+        )
+
+        // 1. Wrong password must fail BEFORE clearing any table
+        trace.clear()
+        val wrongPassRes = repo.restoreEncryptedBackupJson(encrypted, "WrongPassword")
+        assertTrue(wrongPassRes.isFailure)
+        assertTrue("Expected zero DB mutations on wrong password, got $trace", trace.isEmpty())
+        assertEquals(1, fakeTx.txItems.size)
+        assertEquals("Existing Untouched Entry", fakeTx.txItems.single().payeeName)
+
+        // 2. Encrypted payload with unsupported schemaVersion = 99 must fail BEFORE clearing any table
+        val badSchemaEnc = com.expensetracker.app.domain.export.EncryptedBackupCodec.encrypt(
+            plainJson = """{"schemaVersion":99,"accounts":[],"categories":[],"transactions":[]}""",
+            password = "VaultPassword#2026",
+            iterations = 15_000,
+        )
+        trace.clear()
+        val badSchemaRes = repo.restoreEncryptedBackupJson(badSchemaEnc, "VaultPassword#2026")
+        assertTrue(badSchemaRes.isFailure)
+        assertTrue("Expected zero DB mutations on bad schemaVersion, got $trace", trace.isEmpty())
+        assertEquals(1, fakeTx.txItems.size)
+
+        // 3. Correct password restores cleanly
+        fakeTx.txItems.clear()
+        trace.clear()
+        val okRes = repo.restoreEncryptedBackupJson(encrypted, "VaultPassword#2026")
+        assertTrue("Expected encrypted restore to succeed: ${okRes.exceptionOrNull()}", okRes.isSuccess)
+        assertEquals(1, fakeTx.txItems.size)
+        assertEquals(99L, fakeTx.txItems.single().id)
+    }
 }
 
 private class RecordingAccountDao(private val trace: MutableList<String>) : AccountDao {

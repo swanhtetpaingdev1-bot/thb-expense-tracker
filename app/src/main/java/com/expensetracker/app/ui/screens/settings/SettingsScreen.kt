@@ -33,6 +33,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -65,6 +66,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.expensetracker.app.R
@@ -72,12 +75,17 @@ import com.expensetracker.app.data.local.preferences.DecimalMode
 import com.expensetracker.app.data.local.preferences.HomeLayoutMode
 import com.expensetracker.app.data.local.preferences.TextSizeScale
 import com.expensetracker.app.data.local.preferences.ThemePalette
+import com.expensetracker.app.data.repository.BackupFileInspection
+import com.expensetracker.app.data.repository.BackupFileKind
 import com.expensetracker.app.data.repository.BackupRepository
 import com.expensetracker.app.data.repository.BackupRestoreStats
 import com.expensetracker.app.data.repository.CsvColumnMapping
 import com.expensetracker.app.data.repository.CsvPreview
+import com.expensetracker.app.domain.export.AiSummaryOptions
 import com.expensetracker.app.domain.export.PdfReportExporter
 import com.expensetracker.app.ui.AppUiState
+import com.expensetracker.app.ui.components.AiSummarySheet
+import com.expensetracker.app.ui.security.AppLockManager
 import com.expensetracker.app.ui.theme.paletteColorScheme
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -95,6 +103,7 @@ private val currencyPresets = listOf(
 @Composable
 fun SettingsScreen(
     uiState: AppUiState,
+    onOpenSecuritySettings: () -> Unit,
     onOpenManageCategories: () -> Unit,
     onOpenManageAccounts: () -> Unit,
     onOpenManagePayees: () -> Unit,
@@ -111,7 +120,11 @@ fun SettingsScreen(
     onSetShowTransactionTime: (Boolean) -> Unit,
     onUpdateDailyReminder: (Boolean, Int, Int) -> Unit,
     onExportBackupJson: (Uri, (Result<Unit>) -> Unit) -> Unit,
-    onRestoreBackupJson: (Uri, (Result<BackupRestoreStats>) -> Unit) -> Unit,
+    onExportEncryptedBackupJson: (Uri, String, (Result<Unit>) -> Unit) -> Unit,
+    onInspectBackupUri: (Uri, (Result<BackupFileInspection>) -> Unit) -> Unit,
+    onRestorePlainBackupJsonText: (String, (Result<BackupRestoreStats>) -> Unit) -> Unit,
+    onRestoreEncryptedBackupJsonText: (String, String, (Result<BackupRestoreStats>) -> Unit) -> Unit,
+    onBuildAiSummary: (AiSummaryOptions) -> String,
     onExportCsv: (Uri, (Result<Int>) -> Unit) -> Unit,
     onShareCsv: ((Result<Intent>) -> Unit) -> Unit,
     onLoadCsvPreview: (Uri, (Result<CsvPreview>) -> Unit) -> Unit,
@@ -126,7 +139,9 @@ fun SettingsScreen(
 
     var showCurrencyDialog by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
-    var pendingRestoreUri by remember { mutableStateOf<Uri?>(null) }
+    var showAiSummarySheet by remember { mutableStateOf(false) }
+    var pendingEncryptedExportUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingRestoreInspection by remember { mutableStateOf<BackupFileInspection?>(null) }
     var csvPreview by remember { mutableStateOf<CsvPreview?>(null) }
 
     val showMessage: (String) -> Unit = { msg ->
@@ -156,10 +171,26 @@ fun SettingsScreen(
         }
     }
 
-    val importJsonLauncher = rememberLauncherForActivityResult(
+    val exportEncryptedJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) {
+            pendingEncryptedExportUri = uri
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri != null) pendingRestoreUri = uri
+        if (uri != null) {
+            onInspectBackupUri(uri) { result ->
+                result.onSuccess { inspection ->
+                    pendingRestoreInspection = inspection
+                }.onFailure { err ->
+                    showMessage(err.message ?: "Unrecognized backup file")
+                }
+            }
+        }
     }
 
     val exportCsvLauncher = rememberLauncherForActivityResult(
@@ -203,6 +234,7 @@ fun SettingsScreen(
         .take(4)
         .map { it.name }
     val activeAccountsCount = uiState.accountsWithBalances.count { !it.account.isArchived }
+    val lockActive = AppLockManager.isLockEffectivelyEnabled(prefs)
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -221,6 +253,22 @@ fun SettingsScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // Security & Privacy section
+            item(key = "security") {
+                SettingsSectionCard(title = "Security & Privacy") {
+                    SettingsActionRow(
+                        iconRes = R.drawable.ic_lock,
+                        title = "App Lock & Screen Privacy",
+                        subtitle = buildString {
+                            append(if (lockActive) "PIN active" else "PIN off")
+                            if (lockActive && prefs.biometricUnlockEnabled) append(" · Biometrics on")
+                            if (prefs.hideInAppSwitcher) append(" · App Switcher hidden")
+                        },
+                        onClick = onOpenSecuritySettings,
+                    )
+                }
+            }
+
             // Management section
             item(key = "management") {
                 SettingsSectionCard(title = "Management & Capture") {
@@ -411,6 +459,7 @@ fun SettingsScreen(
                                         Manifest.permission.POST_NOTIFICATIONS,
                                     ) != PackageManager.PERMISSION_GRANTED
                                 if (needsPermission) {
+                                    AppLockManager.suppressNextAutoLock()
                                     notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 } else {
                                     onUpdateDailyReminder(true, prefs.dailyReminderHour, prefs.dailyReminderMinute)
@@ -454,30 +503,20 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(10.dp))
-                    Row(
+                    Button(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        onClick = {
+                            AppLockManager.suppressNextAutoLock()
+                            exportEncryptedJsonLauncher.launch(BackupRepository.defaultEncryptedJsonFileName())
+                        },
                     ) {
-                        Button(
-                            modifier = Modifier.weight(1f),
-                            onClick = { exportJsonLauncher.launch(BackupRepository.defaultJsonFileName()) },
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_backup),
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Backup JSON")
-                        }
-                        OutlinedButton(
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                            },
-                        ) {
-                            Text("Restore JSON")
-                        }
+                        Icon(
+                            painter = painterResource(R.drawable.ic_lock),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Encrypted Backup (.enc.json)")
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(
@@ -486,7 +525,53 @@ fun SettingsScreen(
                     ) {
                         OutlinedButton(
                             modifier = Modifier.weight(1f),
-                            onClick = { exportCsvLauncher.launch(BackupRepository.defaultCsvFileName()) },
+                            onClick = {
+                                AppLockManager.suppressNextAutoLock()
+                                exportJsonLauncher.launch(BackupRepository.defaultJsonFileName())
+                            },
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_backup),
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Plain JSON")
+                        }
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                AppLockManager.suppressNextAutoLock()
+                                importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            },
+                        ) {
+                            Text("Restore Backup")
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { showAiSummarySheet = true },
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_sparkles),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Copy AI Summary (Offline)")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                AppLockManager.suppressNextAutoLock()
+                                exportCsvLauncher.launch(BackupRepository.defaultCsvFileName())
+                            },
                         ) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_save_file),
@@ -500,8 +585,10 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 onShareCsv { result ->
-                                    result.onSuccess { intent -> context.startActivity(intent) }
-                                        .onFailure { showMessage(it.message ?: "Failed to share CSV") }
+                                    result.onSuccess { intent ->
+                                        AppLockManager.suppressNextAutoLock()
+                                        context.startActivity(intent)
+                                    }.onFailure { showMessage(it.message ?: "Failed to share CSV") }
                                 }
                             },
                         ) {
@@ -522,6 +609,7 @@ fun SettingsScreen(
                         OutlinedButton(
                             modifier = Modifier.weight(1f),
                             onClick = {
+                                AppLockManager.suppressNextAutoLock()
                                 exportPdfLauncher.launch(PdfReportExporter.defaultPdfFileName())
                             },
                         ) {
@@ -536,6 +624,7 @@ fun SettingsScreen(
                         OutlinedButton(
                             modifier = Modifier.weight(1f),
                             onClick = {
+                                AppLockManager.suppressNextAutoLock()
                                 importCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*"))
                             },
                         ) {
@@ -596,37 +685,83 @@ fun SettingsScreen(
         )
     }
 
-    val restoreUri = pendingRestoreUri
-    if (restoreUri != null) {
-        AlertDialog(
-            onDismissRequest = { pendingRestoreUri = null },
-            title = { Text("Restore Full Backup?") },
-            text = {
-                Text(
-                    "Restoring this JSON backup will replace all current local accounts, categories, tags, transactions, and streaks. This cannot be undone.",
-                )
+    val encExportUri = pendingEncryptedExportUri
+    if (encExportUri != null) {
+        EncryptedBackupExportPasswordDialog(
+            onDismiss = { pendingEncryptedExportUri = null },
+            onConfirmPassword = { password, onDone ->
+                onExportEncryptedBackupJson(encExportUri, password) { result ->
+                    onDone(result)
+                    result.onSuccess {
+                        pendingEncryptedExportUri = null
+                        showMessage("Encrypted backup (.enc.json) saved")
+                    }
+                }
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        pendingRestoreUri = null
-                        onRestoreBackupJson(restoreUri) { result ->
+        )
+    }
+
+    val restoreInspection = pendingRestoreInspection
+    if (restoreInspection != null) {
+        when (restoreInspection.kind) {
+            BackupFileKind.PLAIN_JSON -> {
+                AlertDialog(
+                    onDismissRequest = { pendingRestoreInspection = null },
+                    title = { Text("Restore Full Backup?") },
+                    text = {
+                        Text(
+                            "Restoring this JSON backup will replace all current local accounts, categories, tags, transactions, and streaks. This cannot be undone.",
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val raw = restoreInspection.rawText
+                                pendingRestoreInspection = null
+                                onRestorePlainBackupJsonText(raw) { result ->
+                                    result.onSuccess { stats ->
+                                        showMessage(
+                                            "Restored ${stats.transactionsRestored} transactions, ${stats.categoriesRestored} categories, ${stats.accountsRestored} accounts",
+                                        )
+                                    }.onFailure { err ->
+                                        showMessage(err.message ?: "Backup restore failed")
+                                    }
+                                }
+                            },
+                        ) {
+                            Text("Restore")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pendingRestoreInspection = null }) { Text("Cancel") }
+                    },
+                )
+            }
+
+            BackupFileKind.ENCRYPTED_V1 -> {
+                EncryptedBackupRestorePasswordDialog(
+                    onDismiss = { pendingRestoreInspection = null },
+                    onDecryptAndRestore = { password, onDone ->
+                        onRestoreEncryptedBackupJsonText(restoreInspection.rawText, password) { result ->
+                            onDone(result)
                             result.onSuccess { stats ->
+                                pendingRestoreInspection = null
                                 showMessage(
-                                    "Restored ${stats.transactionsRestored} transactions, ${stats.categoriesRestored} categories, ${stats.accountsRestored} accounts",
+                                    "Decrypted & restored ${stats.transactionsRestored} transactions, ${stats.categoriesRestored} categories, ${stats.accountsRestored} accounts",
                                 )
-                            }.onFailure { err ->
-                                showMessage(err.message ?: "Backup restore failed")
                             }
                         }
                     },
-                ) {
-                    Text("Restore")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingRestoreUri = null }) { Text("Cancel") }
-            },
+                )
+            }
+        }
+    }
+
+    if (showAiSummarySheet) {
+        AiSummarySheet(
+            onBuildSummary = onBuildAiSummary,
+            onDismiss = { showAiSummarySheet = false },
+            onCopied = { msg -> showMessage(msg) },
         )
     }
 
@@ -647,6 +782,191 @@ fun SettingsScreen(
             },
         )
     }
+}
+
+@Composable
+private fun EncryptedBackupExportPasswordDialog(
+    onDismiss: () -> Unit,
+    onConfirmPassword: (password: String, onDone: (Result<Unit>) -> Unit) -> Unit,
+) {
+    // Note: Passwords are never trimmed so whitespace characters are preserved verbatim.
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var isWorking by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = { if (!isWorking) onDismiss() },
+        title = { Text("Encrypt Backup (.enc.json)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Protected with PBKDF2-HMAC-SHA256 + AES-256-GCM so it can be restored on any device. Keep this password safe — forgotten passwords cannot be recovered (there is no reset server).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = {
+                        password = it
+                        errorMessage = null
+                    },
+                    label = { Text("Backup password (min 6 chars)") },
+                    singleLine = true,
+                    enabled = !isWorking,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = confirmPassword,
+                    onValueChange = {
+                        confirmPassword = it
+                        errorMessage = null
+                    },
+                    label = { Text("Confirm password") },
+                    singleLine = true,
+                    enabled = !isWorking,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Show password", style = MaterialTheme.typography.bodySmall)
+                    Switch(checked = showPassword, enabled = !isWorking, onCheckedChange = { showPassword = it })
+                }
+                if (isWorking) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text("Encrypting backup…", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !isWorking,
+                onClick = {
+                    if (password.length < 6) {
+                        errorMessage = "Please choose a password with at least 6 characters."
+                        return@Button
+                    }
+                    if (password != confirmPassword) {
+                        errorMessage = "Passwords do not match."
+                        return@Button
+                    }
+                    isWorking = true
+                    errorMessage = null
+                    onConfirmPassword(password) { res ->
+                        isWorking = false
+                        res.onFailure { err ->
+                            errorMessage = err.message ?: "Encrypted backup failed"
+                        }
+                    }
+                },
+            ) {
+                Text(if (isWorking) "Encrypting…" else "Encrypt & Save")
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !isWorking, onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun EncryptedBackupRestorePasswordDialog(
+    onDismiss: () -> Unit,
+    onDecryptAndRestore: (password: String, onDone: (Result<BackupRestoreStats>) -> Unit) -> Unit,
+) {
+    // Note: Password is never trimmed so leading/trailing spaces match encryption verbatim.
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var isWorking by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = { if (!isWorking) onDismiss() },
+        title = { Text("Decrypt & Restore Backup") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Encrypted backup detected (.enc.json). Your current data will only be replaced after the password and backup integrity verify cleanly.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = {
+                        password = it
+                        errorMessage = null
+                    },
+                    label = { Text("Backup password") },
+                    singleLine = true,
+                    enabled = !isWorking,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Show password", style = MaterialTheme.typography.bodySmall)
+                    Switch(checked = showPassword, enabled = !isWorking, onCheckedChange = { showPassword = it })
+                }
+                if (isWorking) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text("Decrypting & verifying backup…", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !isWorking && password.isNotEmpty(),
+                onClick = {
+                    isWorking = true
+                    errorMessage = null
+                    onDecryptAndRestore(password) { res ->
+                        isWorking = false
+                        res.onFailure { err ->
+                            errorMessage = err.message ?: "Incorrect password or corrupted backup"
+                        }
+                    }
+                },
+            ) {
+                Text(if (isWorking) "Decrypting…" else "Decrypt & Restore")
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !isWorking, onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }
 
 @Composable

@@ -280,6 +280,7 @@ fun CaptureScreen(
                                 onClick = {
                                     val target = ReceiptStorageHelper.createCameraCaptureTarget(context)
                                     pendingCameraTarget = target
+                                    com.expensetracker.app.ui.security.AppLockManager.suppressNextAutoLock()
                                     takePictureLauncher.launch(target.second)
                                 },
                                 modifier = Modifier.weight(1f),
@@ -291,6 +292,7 @@ fun CaptureScreen(
                             OutlinedButton(
                                 enabled = !isScanningReceipt,
                                 onClick = {
+                                    com.expensetracker.app.ui.security.AppLockManager.suppressNextAutoLock()
                                     pickImageLauncher.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                                     )

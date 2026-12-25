@@ -1246,6 +1246,7 @@ fun AddEditTransactionScreen(
                                     onClick = {
                                         val target = ReceiptStorageHelper.createCameraCaptureTarget(context)
                                         pendingCameraTarget = target
+                                        com.expensetracker.app.ui.security.AppLockManager.suppressNextAutoLock()
                                         takePhotoLauncher.launch(target.second)
                                     },
                                     modifier = Modifier.weight(1f),
@@ -1257,6 +1258,7 @@ fun AddEditTransactionScreen(
                                 OutlinedButton(
                                     enabled = !isScanningReceipt,
                                     onClick = {
+                                        com.expensetracker.app.ui.security.AppLockManager.suppressNextAutoLock()
                                         pickReceiptLauncher.launch(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                                         )

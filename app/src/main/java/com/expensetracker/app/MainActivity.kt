@@ -3,7 +3,6 @@ package com.expensetracker.app
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -16,9 +15,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -31,12 +32,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.expensetracker.app.data.local.entity.CaptureSource
+import com.expensetracker.app.data.local.preferences.UserPreferences
 import com.expensetracker.app.data.repository.CaptureIngestResult
 import com.expensetracker.app.ui.AppViewModel
 import com.expensetracker.app.ui.navigation.OverlayBackStack
@@ -60,8 +63,11 @@ import com.expensetracker.app.ui.screens.settings.FxRatesScreen
 import com.expensetracker.app.ui.screens.settings.ManageAccountsScreen
 import com.expensetracker.app.ui.screens.settings.ManageCategoriesScreen
 import com.expensetracker.app.ui.screens.settings.ManagePayeesScreen
+import com.expensetracker.app.ui.screens.settings.SecuritySettingsScreen
 import com.expensetracker.app.ui.screens.settings.SettingsScreen
 import com.expensetracker.app.ui.screens.transactions.TransactionsScreen
+import com.expensetracker.app.ui.security.AppLockManager
+import com.expensetracker.app.ui.security.AppLockOverlay
 import com.expensetracker.app.ui.theme.ExpenseTrackerTheme
 import java.time.LocalDate
 
@@ -84,9 +90,28 @@ private data class IncomingSharePayload(
     val sharedImageUri: Uri? = null,
 )
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private val pendingShareState = mutableStateOf<IncomingSharePayload?>(null)
     private var shareSequence = 0L
+    private var latestPreferences: UserPreferences = UserPreferences()
+    private var hasLoadedPreferences: Boolean = false
+
+    override fun onStart() {
+        super.onStart()
+        if (hasLoadedPreferences) {
+            AppLockManager.onMainActivityStarted(latestPreferences)
+        }
+    }
+
+    override fun onStop() {
+        if (hasLoadedPreferences) {
+            AppLockManager.onMainActivityStopped(
+                isChangingConfigurations = isChangingConfigurations,
+                prefs = latestPreferences,
+            )
+        }
+        super.onStop()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -97,12 +122,49 @@ class MainActivity : ComponentActivity() {
             val viewModel: AppViewModel = viewModel()
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             val prefs = uiState.preferences
+            val isMainLocked by AppLockManager.isMainLocked.collectAsStateWithLifecycle()
+
+            LaunchedEffect(uiState.isPreferencesLoaded, prefs) {
+                if (uiState.isPreferencesLoaded) {
+                    latestPreferences = prefs
+                    hasLoadedPreferences = true
+                    AppLockManager.syncWithPreferences(prefs)
+                }
+            }
+
+            val showLockOverlay = uiState.isPreferencesLoaded &&
+                isMainLocked &&
+                AppLockManager.isLockEffectivelyEnabled(prefs)
+
+            LaunchedEffect(prefs.hideInAppSwitcher, showLockOverlay) {
+                AppLockManager.syncSecureWindowFlag(
+                    activity = this@MainActivity,
+                    hideInAppSwitcher = prefs.hideInAppSwitcher,
+                    isCurrentlyLocked = showLockOverlay,
+                )
+            }
 
             ExpenseTrackerTheme(
                 palette = prefs.themePalette,
                 useDynamicColor = prefs.useDynamicColor,
                 textSizeScale = prefs.textSizeScale,
             ) {
+                if (!uiState.isPreferencesLoaded) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.background,
+                    ) {}
+                    return@ExpenseTrackerTheme
+                }
+                if (showLockOverlay) {
+                    AppLockOverlay(
+                        prefs = prefs,
+                        onVerifyAndRecordAttempt = viewModel::verifyAndRecordPinAttempt,
+                        onUnlockSuccess = { AppLockManager.markUnlockedForCurrentSession() },
+                    )
+                    return@ExpenseTrackerTheme
+                }
+
                 val lifecycleOwner = LocalLifecycleOwner.current
                 var currentTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
                 var overlayStack by rememberSaveable(stateSaver = OverlayStackSaver) {
@@ -437,6 +499,18 @@ class MainActivity : ComponentActivity() {
                         onDeleteHolding = viewModel::deleteInvestmentHolding,
                     )
 
+                    OverlayRoute.SECURITY_SETTINGS -> SecuritySettingsScreen(
+                        uiState = uiState,
+                        onBack = popOverlay,
+                        onSetNewPin = viewModel::setNewAppPin,
+                        onChangePin = viewModel::changeAppPin,
+                        onDisablePin = viewModel::disableAppPin,
+                        onSetBiometricUnlock = viewModel::setBiometricUnlockEnabled,
+                        onSetAutoLockTimeout = viewModel::setAutoLockTimeout,
+                        onSetRequireLockForQuickAdd = viewModel::setRequireLockForQuickAdd,
+                        onSetHideInAppSwitcher = viewModel::setHideInAppSwitcher,
+                    )
+
                     null -> Scaffold(
                         contentWindowInsets = WindowInsets(0, 0, 0, 0),
                         bottomBar = {
@@ -594,10 +668,12 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onAskLocalFinance = viewModel::askLocalFinance,
                                     onOpenFiNetWorth = { pushOverlay(OverlayRoute.FI_NET_WORTH) },
+                                    onBuildAiSummary = viewModel::buildAiSummary,
                                 )
 
                                 MainTab.SETTINGS -> SettingsScreen(
                                     uiState = uiState,
+                                    onOpenSecuritySettings = { pushOverlay(OverlayRoute.SECURITY_SETTINGS) },
                                     onOpenManageCategories = { pushOverlay(OverlayRoute.MANAGE_CATEGORIES) },
                                     onOpenManageAccounts = { pushOverlay(OverlayRoute.MANAGE_ACCOUNTS) },
                                     onOpenManagePayees = { pushOverlay(OverlayRoute.MANAGE_PAYEES) },
@@ -614,7 +690,11 @@ class MainActivity : ComponentActivity() {
                                     onSetShowTransactionTime = viewModel::setShowTransactionTime,
                                     onUpdateDailyReminder = viewModel::updateDailyReminder,
                                     onExportBackupJson = viewModel::exportBackupJsonToUri,
-                                    onRestoreBackupJson = viewModel::restoreBackupJsonFromUri,
+                                    onExportEncryptedBackupJson = viewModel::exportEncryptedBackupJsonToUri,
+                                    onInspectBackupUri = viewModel::inspectBackupUri,
+                                    onRestorePlainBackupJsonText = viewModel::restorePlainBackupJsonText,
+                                    onRestoreEncryptedBackupJsonText = viewModel::restoreEncryptedBackupJsonText,
+                                    onBuildAiSummary = viewModel::buildAiSummary,
                                     onExportCsv = { uri, onResult -> viewModel.exportCsvToUri(uri, null, onResult) },
                                     onShareCsv = { onResult -> viewModel.shareCsv(null, onResult) },
                                     onLoadCsvPreview = viewModel::loadCsvPreviewFromUri,
