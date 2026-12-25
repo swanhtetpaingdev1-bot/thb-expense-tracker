@@ -461,6 +461,7 @@ private fun PendingCaptureCard(
                         )
                     }
                 }
+                val semantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
                 Text(
                     text = if (capture.amountMinor > 0L) {
                         MoneyFormatter.format(capture.amountMinor, uiState.formatConfig, forceVisible = true)
@@ -469,7 +470,7 @@ private fun PendingCaptureCard(
                     },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = if (capture.amountMinor > 0L) MaterialTheme.colorScheme.onSurface else Color(0xFFD97706),
+                    color = if (capture.amountMinor > 0L) MaterialTheme.colorScheme.onSurface else semantic.warning,
                 )
             }
 
@@ -502,15 +503,16 @@ private fun PendingCaptureCard(
             }
 
             if (capture.duplicateOfTransactionId != null) {
+                val dupSemantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFFD97706).copy(alpha = 0.14f),
+                    color = dupSemantic.warningContainer,
                 ) {
                     Text(
                         text = "Possible duplicate of existing transaction #${capture.duplicateOfTransactionId}. You can merge instead of logging twice.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFB45309),
+                        color = dupSemantic.onWarningContainer,
                         modifier = Modifier.padding(10.dp),
                     )
                 }

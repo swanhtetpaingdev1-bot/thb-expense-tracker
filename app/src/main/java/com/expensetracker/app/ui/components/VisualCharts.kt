@@ -130,6 +130,7 @@ fun CashFlowBars(
     val incomeFraction = (incomeMinor.toFloat() / maxVal).coerceIn(0f, 1f)
     val expenseFraction = (netExpenseMinor.toFloat() / maxVal).coerceIn(0f, 1f)
 
+    val semantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -138,13 +139,13 @@ fun CashFlowBars(
             label = "Income",
             amountText = MoneyFormatter.format(incomeMinor, formatConfig),
             fraction = incomeFraction,
-            color = Color(0xFF16A34A),
+            color = semantic.income,
         )
         FlowBarRow(
             label = "Expenses",
             amountText = MoneyFormatter.format(netExpenseMinor, formatConfig),
             fraction = expenseFraction,
-            color = Color(0xFFDC2626),
+            color = semantic.expense,
         )
     }
 }

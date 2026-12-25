@@ -222,9 +222,10 @@ fun FiNetWorthScreen(
                         }
 
                         if (nw.missingFxCurrencies.isNotEmpty()) {
+                            val fxSemantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = Color(0xFFD97706).copy(alpha = 0.18f),
+                                color = fxSemantic.warningContainer,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Row(
@@ -235,7 +236,7 @@ fun FiNetWorthScreen(
                                     Text(
                                         text = "Missing FX rate for: ${nw.missingFxCurrencies.joinToString(", ")}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFF92400E),
+                                        color = fxSemantic.onWarningContainer,
                                         modifier = Modifier.weight(1f),
                                     )
                                     TextButton(onClick = onOpenFxRates) { Text("Set Rate") }
@@ -404,8 +405,9 @@ fun FiNetWorthScreen(
                 items(nw.holdingValuations, key = { it.holding.id }) { v ->
                     val h = v.holding
                     val hFmt = fmt.copy(currencySymbol = FxConverter.currencySymbolFor(h.currencyCode))
+                    val holdingSemantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
                     val gainColor = when {
-                        v.unrealizedGainMinor > 0L -> Color(0xFF16A34A)
+                        v.unrealizedGainMinor > 0L -> holdingSemantic.income
                         v.unrealizedGainMinor < 0L -> MaterialTheme.colorScheme.error
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
@@ -439,7 +441,7 @@ fun FiNetWorthScreen(
                                     Text(
                                         text = "⚠ No cached ${prefs.currencyCode}→${h.currencyCode} rate (excluded from Net Worth)",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFFD97706),
+                                        color = holdingSemantic.warning,
                                     )
                                 } else if (!h.currencyCode.equals(prefs.currencyCode, ignoreCase = true) && v.primaryCurrencyValueMinor != null) {
                                     Text(

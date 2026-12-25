@@ -392,6 +392,7 @@ private fun TripSummaryCard(
                         )
                     }
                 }
+                val tripSemantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
                 if (trip.budgetMinor != null && trip.budgetMinor > 0L) {
                     val rem = summary.remainingBudgetMinor ?: 0L
                     Text(
@@ -401,19 +402,20 @@ private fun TripSummaryCard(
                             "${MoneyFormatter.format(-rem, uiState.formatConfig)} over"
                         },
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (rem >= 0L) Color(0xFF16A34A) else Color(0xFFDC2626),
+                        color = if (rem >= 0L) tripSemantic.success else tripSemantic.expense,
                     )
                 }
             }
 
             val ratio = summary.budgetUtilizationRatio
             if (ratio != null) {
+                val barSemantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
                 LinearProgressIndicator(
                     progress = { ratio.coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp)),
                     color = when {
-                        ratio >= 1f -> Color(0xFFDC2626)
-                        ratio >= 0.8f -> Color(0xFFD97706)
+                        ratio >= 1f -> barSemantic.expense
+                        ratio >= 0.8f -> barSemantic.warning
                         else -> MaterialTheme.colorScheme.primary
                     },
                 )
@@ -468,10 +470,11 @@ private fun TripDetailContent(
                         )
                     }
                     if (trip.budgetMinor != null && trip.budgetMinor > 0L && summary.budgetUtilizationRatio != null) {
+                        val detailSemantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
                         LinearProgressIndicator(
                             progress = { summary.budgetUtilizationRatio.coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
-                            color = if (summary.budgetUtilizationRatio >= 1f) Color(0xFFDC2626) else MaterialTheme.colorScheme.primary,
+                            color = if (summary.budgetUtilizationRatio >= 1f) detailSemantic.expense else MaterialTheme.colorScheme.primary,
                         )
                         Text(
                             text = "Budget: ${MoneyFormatter.format(trip.budgetMinor, uiState.formatConfig)}",

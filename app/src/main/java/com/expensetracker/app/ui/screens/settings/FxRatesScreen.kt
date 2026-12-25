@@ -346,12 +346,12 @@ fun FxRatesScreen(
                                     if (entry.isManualOverride) {
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
-                                            color = Color(0xFF0F766E).copy(alpha = 0.14f),
+                                            color = MaterialTheme.colorScheme.primaryContainer,
                                         ) {
                                             Text(
                                                 text = "Manual",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = Color(0xFF0F766E),
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                             )
                                         }

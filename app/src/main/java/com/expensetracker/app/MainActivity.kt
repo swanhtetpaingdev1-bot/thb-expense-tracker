@@ -144,10 +144,14 @@ class MainActivity : FragmentActivity() {
                 )
             }
 
+            val resolvedTheme = com.expensetracker.app.ui.theme.rememberResolvedAppTheme(prefs)
+
             ExpenseTrackerTheme(
                 palette = prefs.themePalette,
                 useDynamicColor = prefs.useDynamicColor,
                 textSizeScale = prefs.textSizeScale,
+                darkTheme = resolvedTheme.isDark,
+                amoledDark = resolvedTheme.isAmoled,
             ) {
                 if (!uiState.isPreferencesLoaded) {
                     Surface(
@@ -673,6 +677,8 @@ class MainActivity : FragmentActivity() {
 
                                 MainTab.SETTINGS -> SettingsScreen(
                                     uiState = uiState,
+                                    resolvedIsDark = resolvedTheme.isDark,
+                                    resolvedNightScheduleActive = resolvedTheme.triggeredBySchedule,
                                     onOpenSecuritySettings = { pushOverlay(OverlayRoute.SECURITY_SETTINGS) },
                                     onOpenManageCategories = { pushOverlay(OverlayRoute.MANAGE_CATEGORIES) },
                                     onOpenManageAccounts = { pushOverlay(OverlayRoute.MANAGE_ACCOUNTS) },
@@ -685,6 +691,10 @@ class MainActivity : FragmentActivity() {
                                     onSetCurrency = viewModel::setCurrency,
                                     onSetDecimalMode = viewModel::setDecimalMode,
                                     onSetTextSizeScale = viewModel::setTextSizeScale,
+                                    onSetThemeMode = viewModel::setThemeMode,
+                                    onSetAmoledDarkEnabled = viewModel::setAmoledDarkEnabled,
+                                    onSetNightScheduleEnabled = viewModel::setNightScheduleEnabled,
+                                    onSetNightScheduleWindow = viewModel::setNightScheduleWindow,
                                     onSetThemePalette = viewModel::setThemePalette,
                                     onSetUseDynamicColor = viewModel::setUseDynamicColor,
                                     onSetShowTransactionTime = viewModel::setShowTransactionTime,
@@ -697,7 +707,7 @@ class MainActivity : FragmentActivity() {
                                     onBuildAiSummary = viewModel::buildAiSummary,
                                     onExportCsv = { uri, onResult -> viewModel.exportCsvToUri(uri, null, onResult) },
                                     onShareCsv = { onResult -> viewModel.shareCsv(null, onResult) },
-                                    onLoadCsvPreview = viewModel::loadCsvPreviewFromUri,
+                                    onLoadCsvImportSource = viewModel::loadCsvImportSourceFromUri,
                                     onImportMappedCsv = viewModel::importMappedCsv,
                                     onExportPdfReport = { uri, onResult ->
                                         viewModel.exportPdfReportToUri(uri, useCurrentReportPeriod = false, onResult = onResult)

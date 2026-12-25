@@ -100,6 +100,7 @@ fun CatchUpWeekScreen(
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        val semantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -117,7 +118,7 @@ fun CatchUpWeekScreen(
                                     "$unloggedCount unlogged"
                                 },
                                 style = MaterialTheme.typography.labelLarge,
-                                color = if (unloggedCount == 0) Color(0xFF16A34A) else Color(0xFFD97706),
+                                color = if (unloggedCount == 0) semantic.success else semantic.warning,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
@@ -127,10 +128,10 @@ fun CatchUpWeekScreen(
                         ) {
                             days.forEach { day ->
                                 val dotColor = when {
-                                    day.entryCount > 0 -> Color(0xFF16A34A)
-                                    day.nothingSpent -> Color(0xFF0284C7)
-                                    day.isFrozen -> Color(0xFF0891B2)
-                                    else -> Color(0xFFD97706)
+                                    day.entryCount > 0 -> semantic.success
+                                    day.nothingSpent -> semantic.transfer
+                                    day.isFrozen -> semantic.accentCyan
+                                    else -> semantic.warning
                                 }
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -153,7 +154,7 @@ fun CatchUpWeekScreen(
                                         Text(
                                             text = "${day.date.dayOfMonth}",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (day.isUnlogged) dotColor else Color.White,
+                                            color = if (day.isUnlogged) dotColor else MaterialTheme.colorScheme.surface,
                                             fontWeight = FontWeight.Bold,
                                         )
                                     }
@@ -227,11 +228,12 @@ private fun CatchUpDayCard(
     onToggleNothingSpent: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val semantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
     val highlightColor = when {
-        day.entryCount > 0 -> Color(0xFF16A34A)
-        day.nothingSpent -> Color(0xFF0284C7)
-        day.isFrozen -> Color(0xFF0891B2)
-        else -> Color(0xFFD97706)
+        day.entryCount > 0 -> semantic.success
+        day.nothingSpent -> semantic.transfer
+        day.isFrozen -> semantic.accentCyan
+        else -> semantic.warning
     }
 
     Card(

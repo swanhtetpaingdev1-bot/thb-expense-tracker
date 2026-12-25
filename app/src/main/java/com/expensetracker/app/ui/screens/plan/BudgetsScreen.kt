@@ -306,9 +306,10 @@ private fun BudgetStatusCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val semantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
     val barColor = when {
-        status.percentUsed >= 100 -> Color(0xFFDC2626)
-        status.percentUsed >= 80 -> Color(0xFFD97706)
+        status.percentUsed >= 100 -> semantic.expense
+        status.percentUsed >= 80 -> semantic.warning
         else -> MaterialTheme.colorScheme.primary
     }
     val scopeLabel = status.budget.categoryId?.let { id ->

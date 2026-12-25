@@ -117,10 +117,14 @@ class QuickAddActivity : FragmentActivity() {
                 )
             }
 
+            val resolvedTheme = com.expensetracker.app.ui.theme.rememberResolvedAppTheme(prefs)
+
             ExpenseTrackerTheme(
                 palette = prefs.themePalette,
                 useDynamicColor = prefs.useDynamicColor,
                 textSizeScale = prefs.textSizeScale,
+                darkTheme = resolvedTheme.isDark,
+                amoledDark = resolvedTheme.isAmoled,
             ) {
                 if (quickAddLocked && AppLockManager.isLockEffectivelyEnabled(prefs)) {
                     AppLockOverlay(

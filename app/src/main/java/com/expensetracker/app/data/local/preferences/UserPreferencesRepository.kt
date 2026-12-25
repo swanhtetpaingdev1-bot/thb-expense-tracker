@@ -12,6 +12,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.expensetracker.app.data.local.SeedDefaults
 import com.expensetracker.app.data.local.entity.MoneyBucket
+import com.expensetracker.app.domain.theme.ThemeMode
+import com.expensetracker.app.domain.theme.ThemeScheduleResolver
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -108,6 +110,12 @@ data class UserPreferences(
     val hideInAppSwitcher: Boolean = false,
     val pinFailedAttempts: Int = 0,
     val pinLockoutUntilEpochMillis: Long = 0L,
+    // Phase 4B Theme, AMOLED & Scheduled Night Mode (stored in DataStore; zero Room schema changes)
+    val themeMode: ThemeMode = ThemeMode.DARK,
+    val amoledDarkEnabled: Boolean = false,
+    val nightScheduleEnabled: Boolean = false,
+    val nightStartMinuteOfDay: Int = ThemeScheduleResolver.DEFAULT_NIGHT_START_MINUTE,
+    val nightEndMinuteOfDay: Int = ThemeScheduleResolver.DEFAULT_NIGHT_END_MINUTE,
 )
 
 private val Context.userSettingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "user_settings")
@@ -156,6 +164,11 @@ class UserPreferencesRepository(private val context: Context) {
         val HIDE_IN_APP_SWITCHER = booleanPreferencesKey("hide_in_app_switcher")
         val PIN_FAILED_ATTEMPTS = intPreferencesKey("pin_failed_attempts")
         val PIN_LOCKOUT_UNTIL_MS = longPreferencesKey("pin_lockout_until_ms")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val AMOLED_DARK_ENABLED = booleanPreferencesKey("amoled_dark_enabled")
+        val NIGHT_SCHEDULE_ENABLED = booleanPreferencesKey("night_schedule_enabled")
+        val NIGHT_START_MINUTE = intPreferencesKey("night_start_minute")
+        val NIGHT_END_MINUTE = intPreferencesKey("night_end_minute")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.userSettingsDataStore.data.map { prefs ->
@@ -208,6 +221,15 @@ class UserPreferencesRepository(private val context: Context) {
             hideInAppSwitcher = prefs[Keys.HIDE_IN_APP_SWITCHER] ?: false,
             pinFailedAttempts = (prefs[Keys.PIN_FAILED_ATTEMPTS] ?: 0).coerceAtLeast(0),
             pinLockoutUntilEpochMillis = (prefs[Keys.PIN_LOCKOUT_UNTIL_MS] ?: 0L).coerceAtLeast(0L),
+            themeMode = enumOrDefault(prefs[Keys.THEME_MODE], ThemeMode.DARK),
+            amoledDarkEnabled = prefs[Keys.AMOLED_DARK_ENABLED] ?: false,
+            nightScheduleEnabled = prefs[Keys.NIGHT_SCHEDULE_ENABLED] ?: false,
+            nightStartMinuteOfDay = ThemeScheduleResolver.clampMinuteOfDay(
+                prefs[Keys.NIGHT_START_MINUTE] ?: ThemeScheduleResolver.DEFAULT_NIGHT_START_MINUTE,
+            ),
+            nightEndMinuteOfDay = ThemeScheduleResolver.clampMinuteOfDay(
+                prefs[Keys.NIGHT_END_MINUTE] ?: ThemeScheduleResolver.DEFAULT_NIGHT_END_MINUTE,
+            ),
         )
     }
 
@@ -403,6 +425,25 @@ class UserPreferencesRepository(private val context: Context) {
         context.userSettingsDataStore.edit { prefs ->
             prefs[Keys.PIN_FAILED_ATTEMPTS] = failedAttempts.coerceAtLeast(0)
             prefs[Keys.PIN_LOCKOUT_UNTIL_MS] = lockoutUntilEpochMillis.coerceAtLeast(0L)
+        }
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        context.userSettingsDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setAmoledDarkEnabled(enabled: Boolean) {
+        context.userSettingsDataStore.edit { it[Keys.AMOLED_DARK_ENABLED] = enabled }
+    }
+
+    suspend fun setNightScheduleEnabled(enabled: Boolean) {
+        context.userSettingsDataStore.edit { it[Keys.NIGHT_SCHEDULE_ENABLED] = enabled }
+    }
+
+    suspend fun setNightScheduleWindow(startMinuteOfDay: Int, endMinuteOfDay: Int) {
+        context.userSettingsDataStore.edit { prefs ->
+            prefs[Keys.NIGHT_START_MINUTE] = ThemeScheduleResolver.clampMinuteOfDay(startMinuteOfDay)
+            prefs[Keys.NIGHT_END_MINUTE] = ThemeScheduleResolver.clampMinuteOfDay(endMinuteOfDay)
         }
     }
 

@@ -17,6 +17,7 @@ import kotlin.math.abs
 
 enum class CsvImportPreset(val label: String) {
     AUTO_CUSTOM("Custom / Auto"),
+    YNAB("YNAB (.zip / .csv)"),
     MONEY_MANAGER("Money Manager"),
     MONEY_LOVER("Money Lover"),
     SPENDEE("Spendee"),
@@ -47,11 +48,12 @@ data class CsvImportPreviewSummary(
     val skippedRowCount: Int,
     val potentialDuplicateCount: Int,
     val sampleRows: List<ParsedCsvRowPreview>,
+    val deduplicatedTransferCount: Int = 0,
 )
 
 /**
  * Pure-Kotlin preset CSV mapper & BigDecimal amount/date parser supporting
- * Money Manager, Money Lover, Spendee, and generic custom CSVs.
+ * YNAB, Money Manager, Money Lover, Spendee, and generic custom CSVs.
  */
 object CsvImportPresets {
     private val displayDateFmt = DateTimeFormatter.ISO_LOCAL_DATE
@@ -62,6 +64,10 @@ object CsvImportPresets {
 
     fun detectPreset(headers: List<String>): CsvImportPreset {
         val norm = headers.map { normalizeHeader(it) }.toSet()
+        // YNAB Register CSV has Outflow & Inflow (and typically Category Group/Category)
+        if (("outflow" in norm && "inflow" in norm) || "category group/category" in norm) {
+            return CsvImportPreset.YNAB
+        }
         // Money Manager typically has "income/expense" and "subcategory" (or "accounts")
         if ("income/expense" in norm || ("subcategory" in norm && "description" in norm)) {
             return CsvImportPreset.MONEY_MANAGER
@@ -105,6 +111,46 @@ object CsvImportPresets {
         }
 
         val mapping = when (preset) {
+            CsvImportPreset.YNAB -> {
+                val dateIdx = exactOrContains("date")
+                val accountIdx = exactOrContains("account")
+                val payeeIdx = exactOrContains("payee")
+                val combinedCatIdx = norm.indexOfFirst { it == "category group/category" }.takeIf { it >= 0 }
+                val catGroupIdx = norm.indexOfFirst { it == "category group" }.takeIf { it >= 0 }
+                val catOnlyIdx = norm.indexOfFirst { it == "category" }.takeIf { it >= 0 }
+                val (resolvedCatIdx, resolvedSubCatIdx) = when {
+                    catGroupIdx != null && catOnlyIdx != null -> catGroupIdx to catOnlyIdx
+                    combinedCatIdx != null -> combinedCatIdx to null
+                    else -> (catGroupIdx ?: catOnlyIdx) to null
+                }
+                val noteIdx = exactOrContains("memo", "note")
+                val outflowIdx = exactOrContains("outflow")
+                val inflowIdx = exactOrContains("inflow")
+                val flagIdx = exactOrContains("flag")
+                val currencyIdx = exactOrContains("currency")
+                val fallbackAmountIdx = outflowIdx ?: inflowIdx ?: exactOrContains("amount", "total", "value")
+
+                if (dateIdx == null) missing.add("Date")
+                if (outflowIdx == null && inflowIdx == null) missing.add("Outflow / Inflow")
+
+                CsvColumnMapping(
+                    dateIndex = dateIdx ?: 0,
+                    amountIndex = fallbackAmountIdx ?: minOf(1, headers.lastIndex),
+                    categoryIndex = resolvedCatIdx,
+                    subCategoryIndex = resolvedSubCatIdx,
+                    accountIndex = accountIdx,
+                    payeeIndex = payeeIdx,
+                    noteIndex = noteIdx,
+                    currencyIndex = currencyIdx,
+                    tagIndex = flagIdx,
+                    preset = preset,
+                    outflowIndex = outflowIdx,
+                    inflowIndex = inflowIdx,
+                    skipStartingBalances = true,
+                    importYnabTransfers = true,
+                )
+            }
+
             CsvImportPreset.MONEY_MANAGER -> {
                 val dateIdx = exactOrContains("date", "period", "timestamp")
                 val accountIdx = exactOrContains("account", "accounts", "wallet")
@@ -221,6 +267,8 @@ object CsvImportPresets {
         val matchedCount = listOfNotNull(
             mapping.dateIndex.takeIf { it in headers.indices },
             mapping.amountIndex.takeIf { it in headers.indices },
+            mapping.outflowIndex,
+            mapping.inflowIndex,
             mapping.typeIndex,
             mapping.categoryIndex,
             mapping.subCategoryIndex,
@@ -229,7 +277,7 @@ object CsvImportPresets {
             mapping.noteIndex,
             mapping.currencyIndex,
             mapping.tagIndex,
-        ).size
+        ).distinct().size
 
         return CsvPresetMatchResult(
             preset = preset,
@@ -358,6 +406,45 @@ object CsvImportPresets {
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): CsvImportPreviewSummary {
         val dupKeys = buildExistingDuplicateKeys(existingTransactions, zoneId)
+        if (mapping.preset == CsvImportPreset.YNAB || YnabImporter.usesOutflowInflowColumns(mapping)) {
+            val ynab = YnabImporter.buildYnabRows(preview, mapping, zoneId)
+            var dupCount = 0
+            val samples = mutableListOf<ParsedCsvRowPreview>()
+            for (r in ynab.rows) {
+                val isDup = (r.localDate to r.amountMinor) in dupKeys
+                if (isDup) dupCount += 1
+                if (samples.size < 5) {
+                    val catLabel = when {
+                        r.type == TransactionType.TRANSFER -> "Transfer → ${r.transferToAccountName ?: "Account"}"
+                        r.categoryName != null -> r.categoryName
+                        r.type == TransactionType.INCOME -> "Income"
+                        else -> "Other"
+                    }
+                    samples.add(
+                        ParsedCsvRowPreview(
+                            rowIndex = r.rawRowIndex + 1,
+                            dateLabel = r.localDate.format(displayDateFmt),
+                            type = r.type,
+                            amountMinor = r.amountMinor,
+                            currencyCode = r.currencyCode ?: defaultCurrencyCode,
+                            categoryLabel = catLabel,
+                            subCategoryLabel = r.subCategoryName,
+                            accountLabel = r.accountName.ifBlank { "Default" },
+                            noteLabel = r.note ?: r.payeeName,
+                            isPotentialDuplicate = isDup,
+                        ),
+                    )
+                }
+            }
+            return CsvImportPreviewSummary(
+                validRowCount = ynab.rows.size,
+                skippedRowCount = ynab.skippedRowCount,
+                potentialDuplicateCount = dupCount,
+                sampleRows = samples,
+                deduplicatedTransferCount = ynab.deduplicatedMirrorTransferCount,
+            )
+        }
+
         var validCount = 0
         var skippedCount = 0
         var dupCount = 0

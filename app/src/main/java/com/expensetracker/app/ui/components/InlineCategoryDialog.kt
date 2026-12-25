@@ -185,7 +185,7 @@ fun InlineCategoryDialog(
                                         Icon(
                                             imageVector = Icons.Default.Check,
                                             contentDescription = "Selected",
-                                            tint = Color.White,
+                                            tint = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors.onAccent,
                                             modifier = Modifier.size(15.dp),
                                         )
                                     }

@@ -37,44 +37,70 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.expensetracker.app.data.local.entity.TransactionWithDetails
+import com.expensetracker.app.data.repository.BackupRepository
 import com.expensetracker.app.data.repository.CsvColumnMapping
+import com.expensetracker.app.data.repository.CsvImportSource
 import com.expensetracker.app.data.repository.CsvPreview
 import com.expensetracker.app.domain.export.CsvImportPreset
 import com.expensetracker.app.domain.export.CsvImportPresets
 import com.expensetracker.app.domain.export.ParsedCsvRowPreview
+import com.expensetracker.app.domain.export.YnabImporter
 import com.expensetracker.app.domain.finance.MoneyFormatConfig
 import com.expensetracker.app.domain.finance.MoneyFormatter
 import com.expensetracker.app.domain.fx.FxConverter
+import com.expensetracker.app.ui.theme.ExpenseTrackerTheme
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CsvImportSheet(
-    preview: CsvPreview,
+    importSource: CsvImportSource,
     existingTransactions: List<TransactionWithDetails> = emptyList(),
     primaryCurrencyCode: String = "THB",
     onDismiss: () -> Unit,
-    onImport: (CsvColumnMapping, Boolean, (Result<Int>) -> Unit) -> Unit,
+    onImport: (CsvPreview, CsvColumnMapping, Boolean, (Result<Int>) -> Unit) -> Unit,
 ) {
-    val headers = preview.headers
-    var selectedPreset by remember(headers) { mutableStateOf(CsvImportPresets.detectPreset(headers)) }
-    val initialMatch = remember(headers, selectedPreset) { CsvImportPresets.buildMapping(headers, selectedPreset) }
+    val semantic = ExpenseTrackerTheme.semanticColors
+    var selectedCandidateIdx by remember(importSource) {
+        mutableIntStateOf(importSource.selectedCandidateIndex.coerceIn(0, (importSource.candidates.size - 1).coerceAtLeast(0)))
+    }
+    val activePreview = remember(importSource, selectedCandidateIdx) {
+        val candidate = importSource.candidates.getOrNull(selectedCandidateIdx)
+        if (candidate == null) {
+            importSource.preview
+        } else if (selectedCandidateIdx == importSource.selectedCandidateIndex) {
+            importSource.preview
+        } else {
+            BackupRepository.parseCsvPreview(candidate.content)
+        }
+    }
 
-    var dateIndex by remember(headers) { mutableIntStateOf(initialMatch.mapping.dateIndex) }
-    var amountIndex by remember(headers) { mutableIntStateOf(initialMatch.mapping.amountIndex) }
-    var typeIndex by remember(headers) { mutableStateOf(initialMatch.mapping.typeIndex) }
-    var categoryIndex by remember(headers) { mutableStateOf(initialMatch.mapping.categoryIndex) }
-    var subCategoryIndex by remember(headers) { mutableStateOf(initialMatch.mapping.subCategoryIndex) }
-    var accountIndex by remember(headers) { mutableStateOf(initialMatch.mapping.accountIndex) }
-    var payeeIndex by remember(headers) { mutableStateOf(initialMatch.mapping.payeeIndex) }
-    var noteIndex by remember(headers) { mutableStateOf(initialMatch.mapping.noteIndex) }
-    var currencyIndex by remember(headers) { mutableStateOf(initialMatch.mapping.currencyIndex) }
-    var tagIndex by remember(headers) { mutableStateOf(initialMatch.mapping.tagIndex) }
-    var missingHints by remember(headers) { mutableStateOf(initialMatch.missingHints) }
+    val headers = activePreview.headers
+    var selectedPreset by remember(headers, selectedCandidateIdx) {
+        mutableStateOf(CsvImportPresets.detectPreset(headers))
+    }
+    val initialMatch = remember(headers, selectedPreset) {
+        CsvImportPresets.buildMapping(headers, selectedPreset)
+    }
+
+    var dateIndex by remember(headers, selectedCandidateIdx) { mutableIntStateOf(initialMatch.mapping.dateIndex) }
+    var amountIndex by remember(headers, selectedCandidateIdx) { mutableIntStateOf(initialMatch.mapping.amountIndex) }
+    var outflowIndex by remember(headers, selectedCandidateIdx) { mutableStateOf(initialMatch.mapping.outflowIndex) }
+    var inflowIndex by remember(headers, selectedCandidateIdx) { mutableStateOf(initialMatch.mapping.inflowIndex) }
+    var typeIndex by remember(headers, selectedCandidateIdx) { mutableStateOf(initialMatch.mapping.typeIndex) }
+    var categoryIndex by remember(headers, selectedCandidateIdx) { mutableStateOf(initialMatch.mapping.categoryIndex) }
+    var subCategoryIndex by remember(headers, selectedCandidateIdx) { mutableStateOf(initialMatch.mapping.subCategoryIndex) }
+    var accountIndex by remember(headers, selectedCandidateIdx) { mutableStateOf(initialMatch.mapping.accountIndex) }
+    var payeeIndex by remember(headers, selectedCandidateIdx) { mutableStateOf(initialMatch.mapping.payeeIndex) }
+    var noteIndex by remember(headers, selectedCandidateIdx) { mutableStateOf(initialMatch.mapping.noteIndex) }
+    var currencyIndex by remember(headers, selectedCandidateIdx) { mutableStateOf(initialMatch.mapping.currencyIndex) }
+    var tagIndex by remember(headers, selectedCandidateIdx) { mutableStateOf(initialMatch.mapping.tagIndex) }
+    var skipStartingBalances by remember(headers, selectedCandidateIdx) { mutableStateOf(initialMatch.mapping.skipStartingBalances) }
+    var importYnabTransfers by remember(headers, selectedCandidateIdx) { mutableStateOf(initialMatch.mapping.importYnabTransfers) }
+    var missingHints by remember(headers, selectedCandidateIdx) { mutableStateOf(initialMatch.missingHints) }
     var skipDuplicates by remember { mutableStateOf(true) }
 
     var isImporting by remember { mutableStateOf(false) }
@@ -85,6 +111,8 @@ fun CsvImportSheet(
         val match = CsvImportPresets.buildMapping(headers, preset)
         dateIndex = match.mapping.dateIndex
         amountIndex = match.mapping.amountIndex
+        outflowIndex = match.mapping.outflowIndex
+        inflowIndex = match.mapping.inflowIndex
         typeIndex = match.mapping.typeIndex
         categoryIndex = match.mapping.categoryIndex
         subCategoryIndex = match.mapping.subCategoryIndex
@@ -93,13 +121,16 @@ fun CsvImportSheet(
         noteIndex = match.mapping.noteIndex
         currencyIndex = match.mapping.currencyIndex
         tagIndex = match.mapping.tagIndex
+        skipStartingBalances = match.mapping.skipStartingBalances
+        importYnabTransfers = match.mapping.importYnabTransfers
         missingHints = match.missingHints
         errorMessage = null
     }
 
     val currentMapping = remember(
-        headers, dateIndex, amountIndex, typeIndex, categoryIndex, subCategoryIndex,
-        accountIndex, payeeIndex, noteIndex, currencyIndex, tagIndex, selectedPreset,
+        headers, dateIndex, amountIndex, outflowIndex, inflowIndex, typeIndex,
+        categoryIndex, subCategoryIndex, accountIndex, payeeIndex, noteIndex,
+        currencyIndex, tagIndex, selectedPreset, skipStartingBalances, importYnabTransfers,
     ) {
         CsvColumnMapping(
             dateIndex = if (headers.isEmpty()) 0 else dateIndex.coerceIn(0, headers.lastIndex),
@@ -113,15 +144,19 @@ fun CsvImportSheet(
             currencyIndex = currencyIndex,
             tagIndex = tagIndex,
             preset = selectedPreset,
+            outflowIndex = outflowIndex,
+            inflowIndex = inflowIndex,
+            skipStartingBalances = skipStartingBalances,
+            importYnabTransfers = importYnabTransfers,
         )
     }
 
-    val summary = remember(preview, currentMapping, existingTransactions, primaryCurrencyCode) {
-        if (headers.isEmpty() || preview.rows.isEmpty()) {
+    val summary = remember(activePreview, currentMapping, existingTransactions, primaryCurrencyCode) {
+        if (headers.isEmpty() || activePreview.rows.isEmpty()) {
             null
         } else {
             CsvImportPresets.buildPreviewSummary(
-                preview = preview,
+                preview = activePreview,
                 mapping = currentMapping,
                 existingTransactions = existingTransactions,
                 defaultCurrencyCode = primaryCurrencyCode,
@@ -129,9 +164,13 @@ fun CsvImportSheet(
         }
     }
 
+    val showYnabControls = selectedPreset == CsvImportPreset.YNAB || YnabImporter.usesOutflowInflowColumns(currentMapping)
+
     AlertDialog(
         onDismissRequest = { if (!isImporting) onDismiss() },
-        title = { Text("Import CSV") },
+        title = {
+            Text(if (importSource.isZipArchive) "Import YNAB / ZIP Archive" else "Import CSV / YNAB")
+        },
         text = {
             Column(
                 modifier = Modifier
@@ -139,13 +178,42 @@ fun CsvImportSheet(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (importSource.candidates.size > 1) {
+                    Text(
+                        text = "CSV files inside ${importSource.sourceName}:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        importSource.candidates.forEachIndexed { idx, candidate ->
+                            FilterChip(
+                                selected = idx == selectedCandidateIdx,
+                                onClick = {
+                                    selectedCandidateIdx = idx
+                                    errorMessage = null
+                                },
+                                label = {
+                                    Text(
+                                        text = candidate.displayName,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+
                 Text(
-                    text = "${preview.rows.size} row(s) found. Pick an app preset or map columns manually.",
+                    text = "${activePreview.rows.size} row(s) found. Pick an app preset or map columns manually.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
-                if (headers.isEmpty() || preview.rows.isEmpty()) {
+                if (headers.isEmpty() || activePreview.rows.isEmpty()) {
                     Text(
                         text = "The selected CSV file does not contain a header row and data rows.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -180,16 +248,61 @@ fun CsvImportSheet(
                         }
                     }
 
+                    if (showYnabControls) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "YNAB mode: Outflow = Expense, Inflow = Income, \"Category Group/Category\" splits into parent & sub-category, and paired \"Transfer : …\" legs are deduplicated automatically.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(
+                                        checked = skipStartingBalances,
+                                        onCheckedChange = { skipStartingBalances = it },
+                                    )
+                                    Text(
+                                        text = "Skip \"Starting Balance\" rows",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(
+                                        checked = importYnabTransfers,
+                                        onCheckedChange = { importYnabTransfers = it },
+                                    )
+                                    Text(
+                                        text = "Import \"Transfer : …\" rows as Transfers",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     if (missingHints.isNotEmpty()) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = Color(0xFFD97706).copy(alpha = 0.14f),
+                            color = semantic.warningContainer,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
                                 text = "Couldn't auto-match: ${missingHints.joinToString(", ")}. Adjust the dropdowns below before importing.",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF92400E),
+                                color = semantic.onWarningContainer,
                                 modifier = Modifier.padding(8.dp),
                             )
                         }
@@ -200,6 +313,7 @@ fun CsvImportSheet(
                             validCount = summary.validRowCount,
                             skippedCount = summary.skippedRowCount,
                             duplicateCount = summary.potentialDuplicateCount,
+                            deduplicatedTransferCount = summary.deduplicatedTransferCount,
                             sampleRows = summary.sampleRows,
                         )
                         if (summary.potentialDuplicateCount > 0) {
@@ -219,19 +333,35 @@ fun CsvImportSheet(
                         }
                     }
 
-                    PreviewSampleBox(headers = headers, sampleRows = preview.rows.take(3))
+                    PreviewSampleBox(headers = headers, sampleRows = activePreview.rows.take(3))
 
                     HorizontalDivider()
                     RequiredColumnPicker("Date *", headers, dateIndex.coerceIn(0, headers.lastIndex)) { dateIndex = it }
-                    RequiredColumnPicker("Amount *", headers, amountIndex.coerceIn(0, headers.lastIndex)) { amountIndex = it }
-                    OptionalColumnPicker("Type", headers, typeIndex) { typeIndex = it }
-                    OptionalColumnPicker("Category", headers, categoryIndex) { categoryIndex = it }
-                    OptionalColumnPicker("Subcategory", headers, subCategoryIndex) { subCategoryIndex = it }
+                    if (showYnabControls) {
+                        OptionalColumnPicker("Outflow (Expense)", headers, outflowIndex) { outflowIndex = it }
+                        OptionalColumnPicker("Inflow (Income)", headers, inflowIndex) { inflowIndex = it }
+                        if (outflowIndex == null && inflowIndex == null) {
+                            RequiredColumnPicker("Amount *", headers, amountIndex.coerceIn(0, headers.lastIndex)) { amountIndex = it }
+                        }
+                    } else {
+                        RequiredColumnPicker("Amount *", headers, amountIndex.coerceIn(0, headers.lastIndex)) { amountIndex = it }
+                        OptionalColumnPicker("Type", headers, typeIndex) { typeIndex = it }
+                    }
+                    OptionalColumnPicker(
+                        if (showYnabControls) "Category Group / Category" else "Category",
+                        headers,
+                        categoryIndex,
+                    ) { categoryIndex = it }
+                    OptionalColumnPicker(
+                        if (showYnabControls) "Category (if separate)" else "Subcategory",
+                        headers,
+                        subCategoryIndex,
+                    ) { subCategoryIndex = it }
                     OptionalColumnPicker("Account / Wallet", headers, accountIndex) { accountIndex = it }
                     OptionalColumnPicker("Payee", headers, payeeIndex) { payeeIndex = it }
-                    OptionalColumnPicker("Note / Description", headers, noteIndex) { noteIndex = it }
+                    OptionalColumnPicker("Note / Memo", headers, noteIndex) { noteIndex = it }
                     OptionalColumnPicker("Currency", headers, currencyIndex) { currencyIndex = it }
-                    OptionalColumnPicker("Tags / Labels", headers, tagIndex) { tagIndex = it }
+                    OptionalColumnPicker(if (showYnabControls) "Flag / Tags" else "Tags / Labels", headers, tagIndex) { tagIndex = it }
                 }
 
                 if (errorMessage != null) {
@@ -245,11 +375,11 @@ fun CsvImportSheet(
         },
         confirmButton = {
             Button(
-                enabled = headers.isNotEmpty() && preview.rows.isNotEmpty() && (summary?.validRowCount ?: 0) > 0 && !isImporting,
+                enabled = headers.isNotEmpty() && activePreview.rows.isNotEmpty() && (summary?.validRowCount ?: 0) > 0 && !isImporting,
                 onClick = {
                     isImporting = true
                     errorMessage = null
-                    onImport(currentMapping, skipDuplicates) { result ->
+                    onImport(activePreview, currentMapping, skipDuplicates) { result ->
                         isImporting = false
                         result.onSuccess {
                             onDismiss()
@@ -282,6 +412,7 @@ private fun ParsedPreviewSummaryCard(
     validCount: Int,
     skippedCount: Int,
     duplicateCount: Int,
+    deduplicatedTransferCount: Int,
     sampleRows: List<ParsedCsvRowPreview>,
 ) {
     Surface(
@@ -296,6 +427,7 @@ private fun ParsedPreviewSummaryCard(
             Text(
                 text = "Parsed preview: $validCount valid" +
                     (if (skippedCount > 0) " · $skippedCount skipped" else "") +
+                    (if (deduplicatedTransferCount > 0) " ($deduplicatedTransferCount paired transfer leg(s))" else "") +
                     (if (duplicateCount > 0) " · $duplicateCount possible dup" else ""),
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
@@ -311,6 +443,7 @@ private fun ParsedPreviewSummaryCard(
                     Text(
                         text = "${r.dateLabel} · ${r.type.name.take(3)} · $catText" + if (r.isPotentialDuplicate) " (dup)" else "",
                         style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -319,6 +452,7 @@ private fun ParsedPreviewSummaryCard(
                     Text(
                         text = MoneyFormatter.format(r.amountMinor, fmt, forceVisible = true),
                         style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.Bold,
                     )
                 }

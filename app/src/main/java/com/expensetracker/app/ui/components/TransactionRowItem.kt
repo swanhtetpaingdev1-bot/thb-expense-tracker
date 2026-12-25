@@ -130,10 +130,11 @@ fun TransactionRowCard(
         cat != null -> CategoryVisuals.iconResFor(cat.iconName)
         else -> R.drawable.ic_other
     }
+    val semantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
     val accent = when {
-        tx.type == TransactionType.TRANSFER -> Color(0xFF2563EB)
-        tx.type == TransactionType.INCOME -> Color(0xFF16A34A)
-        tx.type == TransactionType.REFUND -> Color(0xFF0891B2)
+        tx.type == TransactionType.TRANSFER -> semantic.transfer
+        tx.type == TransactionType.INCOME -> semantic.income
+        tx.type == TransactionType.REFUND -> semantic.refund
         cat != null -> CategoryVisuals.parseColorHex(cat.colorHex)
         else -> MaterialTheme.colorScheme.primary
     }
@@ -170,9 +171,9 @@ fun TransactionRowCard(
         TransactionType.TRANSFER -> "⇄ "
     }
     val amountColor = when (tx.type) {
-        TransactionType.TRANSFER -> Color(0xFF2563EB)
-        TransactionType.INCOME -> Color(0xFF16A34A)
-        TransactionType.REFUND -> Color(0xFF0891B2)
+        TransactionType.TRANSFER -> semantic.transfer
+        TransactionType.INCOME -> semantic.income
+        TransactionType.REFUND -> semantic.refund
         else -> MaterialTheme.colorScheme.onSurface
     }
 
@@ -272,7 +273,7 @@ fun TransactionRowCard(
                     Text(
                         text = "Refund",
                         style = MaterialTheme.typography.labelMedium,
-                        color = Color(0xFF0891B2),
+                        color = semantic.refund,
                     )
                 }
             }

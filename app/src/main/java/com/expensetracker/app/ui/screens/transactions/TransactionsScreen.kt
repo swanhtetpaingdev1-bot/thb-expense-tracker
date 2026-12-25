@@ -592,20 +592,21 @@ private fun CalendarMonthView(
                                     .padding(2.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
+                                val calSemantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text(dayNum.toString(), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                                     if (dayFlow != null && dayFlow.netExpenseMinor > 0L) {
                                         Text(
                                             text = "-${dayFlow.netExpenseMinor / 100L}",
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = Color(0xFFDC2626),
+                                            color = calSemantic.expense,
                                             maxLines = 1,
                                         )
                                     } else if (dayFlow != null && dayFlow.totalIncomeMinor > 0L) {
                                         Text(
                                             text = "+${dayFlow.totalIncomeMinor / 100L}",
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = Color(0xFF16A34A),
+                                            color = calSemantic.income,
                                             maxLines = 1,
                                         )
                                     }

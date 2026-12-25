@@ -848,6 +848,7 @@ private fun StreakCard(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val semantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -855,7 +856,7 @@ private fun StreakCard(
                 Icon(
                     painter = painterResource(R.drawable.ic_streak),
                     contentDescription = "Streak",
-                    tint = Color(0xFFEA580C),
+                    tint = semantic.accentOrange,
                     modifier = Modifier.size(22.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
@@ -871,7 +872,7 @@ private fun StreakCard(
                                 text = "❄ $freezesAvailable",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF0891B2),
+                                color = semantic.accentCyan,
                             )
                         }
                     }

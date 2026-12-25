@@ -32,6 +32,7 @@ import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.layout.width
+import androidx.glance.material3.ColorProviders
 import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
@@ -39,17 +40,21 @@ import androidx.glance.text.TextStyle
 import com.expensetracker.app.MainActivity
 import com.expensetracker.app.data.local.SeedDefaults
 import com.expensetracker.app.data.local.entity.CategoryEntity
+import com.expensetracker.app.data.local.preferences.ThemePalette
 import com.expensetracker.app.data.repository.AppContainer
 import com.expensetracker.app.data.repository.WidgetSpendSummary
 import com.expensetracker.app.domain.finance.MoneyFormatConfig
 import com.expensetracker.app.domain.finance.MoneyFormatter
 import com.expensetracker.app.ui.quickadd.QuickAddActivity
 import com.expensetracker.app.ui.theme.CategoryVisuals
+import com.expensetracker.app.ui.theme.paletteColorScheme
 
 private data class WidgetUiState(
     val summary: WidgetSpendSummary,
     val categories: List<CategoryEntity>,
     val formatConfig: MoneyFormatConfig,
+    val themePalette: ThemePalette,
+    val amoledDarkEnabled: Boolean,
 )
 
 class ExpenseGlanceWidget : GlanceAppWidget() {
@@ -67,6 +72,8 @@ class ExpenseGlanceWidget : GlanceAppWidget() {
                     decimalMode = prefs.decimalMode,
                     hideBalances = false,
                 ),
+                themePalette = prefs.themePalette,
+                amoledDarkEnabled = prefs.amoledDarkEnabled,
             )
         }
         val initialState = loadState()
@@ -78,7 +85,11 @@ class ExpenseGlanceWidget : GlanceAppWidget() {
                 value = loadState()
             }
 
-            GlanceTheme {
+            val widgetColors = ColorProviders(
+                light = paletteColorScheme(state.themePalette, darkTheme = false),
+                dark = paletteColorScheme(state.themePalette, darkTheme = true, amoledDark = state.amoledDarkEnabled),
+            )
+            GlanceTheme(colors = widgetColors) {
                 ExpenseWidgetContent(context = context, state = state)
             }
         }

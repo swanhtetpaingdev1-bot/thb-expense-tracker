@@ -47,6 +47,7 @@ import com.expensetracker.app.data.repository.BackupRepository
 import com.expensetracker.app.data.repository.BackupRestoreStats
 import com.expensetracker.app.data.repository.CaptureIngestResult
 import com.expensetracker.app.data.repository.CsvColumnMapping
+import com.expensetracker.app.data.repository.CsvImportSource
 import com.expensetracker.app.data.repository.CsvPreview
 import com.expensetracker.app.data.repository.ReceiptLineDraft
 import com.expensetracker.app.data.repository.SmartSuggestion
@@ -62,6 +63,7 @@ import com.expensetracker.app.domain.export.AiSummaryBuilder
 import com.expensetracker.app.domain.export.AiSummaryInput
 import com.expensetracker.app.domain.export.AiSummaryOptions
 import com.expensetracker.app.domain.export.PdfReportExporter
+import com.expensetracker.app.domain.theme.ThemeMode
 import com.expensetracker.app.domain.finance.BudgetCalculator
 import com.expensetracker.app.domain.finance.BudgetStatus
 import com.expensetracker.app.domain.finance.CashFlowSummary
@@ -1230,7 +1232,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setThemePalette(palette: ThemePalette) {
-        viewModelScope.launch { container.preferencesRepository.setThemePalette(palette) }
+        viewModelScope.launch {
+            container.preferencesRepository.setThemePalette(palette)
+            WidgetUpdater.refreshAll(getApplication())
+        }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch {
+            container.preferencesRepository.setThemeMode(mode)
+            WidgetUpdater.refreshAll(getApplication())
+        }
+    }
+
+    fun setAmoledDarkEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepository.setAmoledDarkEnabled(enabled)
+            WidgetUpdater.refreshAll(getApplication())
+        }
+    }
+
+    fun setNightScheduleEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepository.setNightScheduleEnabled(enabled)
+            WidgetUpdater.refreshAll(getApplication())
+        }
+    }
+
+    fun setNightScheduleWindow(startMinuteOfDay: Int, endMinuteOfDay: Int) {
+        viewModelScope.launch {
+            container.preferencesRepository.setNightScheduleWindow(startMinuteOfDay, endMinuteOfDay)
+            WidgetUpdater.refreshAll(getApplication())
+        }
     }
 
     fun setUseDynamicColor(enabled: Boolean) {
@@ -1280,6 +1313,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             onResult(container.backupRepository.createShareCsvIntent(getApplication(), filtered))
+        }
+    }
+
+    fun loadCsvImportSourceFromUri(uri: Uri, onResult: (Result<CsvImportSource>) -> Unit) {
+        viewModelScope.launch {
+            onResult(container.backupRepository.loadImportSourceFromUri(getApplication(), uri))
         }
     }
 

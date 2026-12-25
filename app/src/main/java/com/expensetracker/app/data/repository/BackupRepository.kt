@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import com.expensetracker.app.data.local.SeedDefaults
 import com.expensetracker.app.data.local.dao.AccountDao
@@ -31,14 +32,19 @@ import com.expensetracker.app.data.local.entity.TransactionEntity
 import com.expensetracker.app.data.local.entity.TransactionTagCrossRef
 import com.expensetracker.app.data.local.entity.TransactionType
 import com.expensetracker.app.data.local.entity.TransactionWithDetails
+import com.expensetracker.app.domain.export.CsvImportPreset
 import com.expensetracker.app.domain.export.CsvImportPresets
 import com.expensetracker.app.domain.export.EncryptedBackupCodec
+import com.expensetracker.app.domain.export.YnabCsvCandidate
+import com.expensetracker.app.domain.export.YnabImporter
 import com.expensetracker.app.domain.finance.MoneyFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
@@ -344,6 +350,78 @@ class BackupRepository(
         }
     }
 
+    suspend fun loadImportSourceFromUri(
+        context: Context,
+        uri: Uri,
+    ): Result<CsvImportSource> = runCatching {
+        withContext(Dispatchers.IO) {
+            val fileName = resolveDisplayName(context, uri)
+            val stream = context.contentResolver.openInputStream(uri)
+                ?: error("Unable to open selected import file")
+            val rawBytes = stream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8 * 1024)
+                var total = 0L
+                val maxReadBytes = YnabImporter.MAX_TOTAL_UNCOMPRESSED_BYTES + 1L
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read.toLong()
+                    if (total >= maxReadBytes) {
+                        error("Selected file exceeds ${YnabImporter.MAX_TOTAL_UNCOMPRESSED_BYTES / (1024L * 1024L)} MB safety limit.")
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            }
+
+            if (YnabImporter.isZip(rawBytes, fileName)) {
+                val candidates = YnabImporter.extractCsvCandidates(ByteArrayInputStream(rawBytes))
+                if (candidates.isEmpty()) {
+                    error("No .csv files were found inside this ZIP archive.")
+                }
+                val defaultIdx = YnabImporter.selectDefaultCandidateIndex(candidates).coerceAtLeast(0)
+                val selected = candidates[defaultIdx]
+                CsvImportSource(
+                    sourceName = fileName ?: selected.displayName,
+                    isZipArchive = true,
+                    candidates = candidates,
+                    selectedCandidateIndex = defaultIdx,
+                    preview = parseCsvPreview(selected.content),
+                )
+            } else {
+                val text = rawBytes.toString(Charsets.UTF_8).removePrefix(UTF8_BOM)
+                val label = fileName ?: "import.csv"
+                val candidate = YnabCsvCandidate(
+                    entryName = label,
+                    displayName = label,
+                    content = text,
+                    uncompressedBytes = rawBytes.size.toLong(),
+                )
+                CsvImportSource(
+                    sourceName = label,
+                    isZipArchive = false,
+                    candidates = listOf(candidate),
+                    selectedCandidateIndex = 0,
+                    preview = parseCsvPreview(text),
+                )
+            }
+        }
+    }
+
+    private fun resolveDisplayName(context: Context, uri: Uri): String? {
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx) else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment
+    }
+
     suspend fun importMappedCsv(
         preview: CsvPreview,
         mapping: CsvColumnMapping,
@@ -368,60 +446,38 @@ class BackupRepository(
                 val defaultAccount = accounts.firstOrNull { !it.isArchived }
                     ?: error("No account available for CSV import")
 
-                for (row in preview.rows) {
-                    val rawAmount = row.getOrNull(mapping.amountIndex).orEmpty()
-                    val parsedMinor = CsvImportPresets.parseCsvAmountMinor(rawAmount)
-                        ?: continue
-                    val rawType = mapping.typeIndex?.let { row.getOrNull(it) }?.trim()
-                    val txType = CsvImportPresets.resolveTransactionType(
-                        rawType = rawType,
-                        signedAmountMinor = parsedMinor,
-                        preset = mapping.preset,
-                    )
-                    val absMinor = kotlin.math.abs(parsedMinor)
-                    if (absMinor == 0L) continue
+                suspend fun resolveOrCreateAccount(name: String, currency: String?): AccountEntity {
+                    val clean = name.trim()
+                    if (clean.isEmpty()) return defaultAccount
+                    return accounts.firstOrNull { it.name.equals(clean, ignoreCase = true) }
+                        ?: run {
+                            val newAcc = AccountEntity(
+                                name = clean,
+                                type = AccountType.BANK,
+                                openingBalanceMinor = 0L,
+                                currencyCode = currency ?: "THB",
+                                colorHex = "#0284C7",
+                                iconName = "bank",
+                                sortOrder = accounts.size,
+                            )
+                            val id = accountDao.insert(newAcc)
+                            newAcc.copy(id = id).also { accounts.add(it) }
+                        }
+                }
 
-                    val rawDate = row.getOrNull(mapping.dateIndex).orEmpty()
-                    val timestampMillis = CsvImportPresets.parseFlexibleDate(rawDate, zoneId)
-                        ?: System.currentTimeMillis()
-                    if (skipDuplicates) {
-                        val rowDate = Instant.ofEpochMilli(timestampMillis).atZone(zoneId).toLocalDate()
-                        if ((rowDate to absMinor) in existingDupKeys) continue
-                    }
-
-                    val rowCurrency = mapping.currencyIndex?.let { row.getOrNull(it) }?.trim()?.uppercase()
-                        ?.takeIf { it.isNotEmpty() }
-
-                    val accountName = mapping.accountIndex?.let { row.getOrNull(it) }?.trim().orEmpty()
-                    val account = if (accountName.isNotEmpty()) {
-                        accounts.firstOrNull { it.name.equals(accountName, ignoreCase = true) }
-                            ?: run {
-                                val newAcc = AccountEntity(
-                                    name = accountName,
-                                    type = AccountType.BANK,
-                                    openingBalanceMinor = 0L,
-                                    currencyCode = rowCurrency ?: "THB",
-                                    colorHex = "#0284C7",
-                                    iconName = "bank",
-                                    sortOrder = accounts.size,
-                                )
-                                val id = accountDao.insert(newAcc)
-                                newAcc.copy(id = id).also { accounts.add(it) }
-                            }
-                    } else {
-                        defaultAccount
-                    }
-
-                    val catName = mapping.categoryIndex?.let { row.getOrNull(it) }?.trim().orEmpty()
-                    val desiredCatType = if (txType == TransactionType.INCOME) CategoryType.INCOME else CategoryType.EXPENSE
-                    val category = if (catName.isNotEmpty()) {
+                suspend fun resolveOrCreateCategory(
+                    catName: String,
+                    desiredCatType: CategoryType,
+                ): CategoryEntity {
+                    val clean = catName.trim()
+                    return if (clean.isNotEmpty()) {
                         categories.firstOrNull {
                             it.parentCategoryId == null &&
                                 it.type == desiredCatType &&
-                                it.name.equals(catName, ignoreCase = true)
+                                it.name.equals(clean, ignoreCase = true)
                         } ?: run {
                             val newCat = CategoryEntity(
-                                name = catName,
+                                name = clean,
                                 type = desiredCatType,
                                 parentCategoryId = null,
                                 iconName = if (desiredCatType == CategoryType.INCOME) "salary" else "other",
@@ -439,73 +495,162 @@ class BackupRepository(
                         }
                         categories.firstOrNull { it.id == fallbackId } ?: categories.first { it.type == desiredCatType }
                     }
+                }
 
-                    val subCatName = mapping.subCategoryIndex?.let { row.getOrNull(it) }?.trim().orEmpty()
-                    val subCategory = if (subCatName.isNotEmpty() && txType != TransactionType.TRANSFER) {
-                        categories.firstOrNull {
-                            it.parentCategoryId == category.id &&
-                                it.name.equals(subCatName, ignoreCase = true)
-                        } ?: run {
-                            val newSub = CategoryEntity(
-                                name = subCatName,
-                                type = desiredCatType,
-                                parentCategoryId = category.id,
-                                iconName = category.iconName,
-                                colorHex = category.colorHex,
-                                sortOrder = categories.count { it.parentCategoryId == category.id },
-                            )
-                            val id = categoryDao.insert(newSub)
-                            newSub.copy(id = id).also { categories.add(it) }
-                        }
-                    } else {
-                        null
+                suspend fun resolveOrCreateSubCategory(
+                    parent: CategoryEntity,
+                    subCatName: String,
+                    desiredCatType: CategoryType,
+                ): CategoryEntity? {
+                    val clean = subCatName.trim()
+                    if (clean.isEmpty()) return null
+                    return categories.firstOrNull {
+                        it.parentCategoryId == parent.id &&
+                            it.name.equals(clean, ignoreCase = true)
+                    } ?: run {
+                        val newSub = CategoryEntity(
+                            name = clean,
+                            type = desiredCatType,
+                            parentCategoryId = parent.id,
+                            iconName = parent.iconName,
+                            colorHex = parent.colorHex,
+                            sortOrder = categories.count { it.parentCategoryId == parent.id },
+                        )
+                        val id = categoryDao.insert(newSub)
+                        newSub.copy(id = id).also { categories.add(it) }
                     }
+                }
 
-                    val payee = mapping.payeeIndex?.let { row.getOrNull(it) }?.trim()?.takeIf { it.isNotEmpty() }
-                    val note = mapping.noteIndex?.let { row.getOrNull(it) }?.trim()?.take(TransactionRepository.MAX_NOTE_LENGTH)
-                        ?.takeIf { it.isNotEmpty() }
-
-                    val insertedTxId = transactionDao.insertTransaction(
-                        TransactionEntity(
-                            type = txType,
-                            amountMinor = absMinor,
-                            accountId = account.id,
-                            categoryId = if (txType == TransactionType.REFUND || txType == TransactionType.TRANSFER) null else category.id,
-                            subCategoryId = if (txType == TransactionType.REFUND || txType == TransactionType.TRANSFER) null else subCategory?.id,
-                            refundForCategoryId = if (txType == TransactionType.REFUND) category.id else null,
-                            payeeName = payee,
-                            note = note,
-                            timestampMillis = timestampMillis,
-                            hasTime = rawDate.contains(":"),
-                            currencyCode = rowCurrency ?: account.currencyCode,
-                        ),
-                    )
-
-                    val rawTags = mapping.tagIndex?.let { row.getOrNull(it) }.orEmpty()
-                    if (rawTags.isNotBlank()) {
-                        val tagNames = rawTags.split(',', ';')
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() }
-                            .distinctBy { it.lowercase() }
-                        val refs = mutableListOf<TransactionTagCrossRef>()
-                        for (tagName in tagNames) {
-                            val tag = tags.firstOrNull { it.name.equals(tagName, ignoreCase = true) }
-                                ?: run {
-                                    val newTag = TagEntity(name = tagName, colorHex = "#0F766E")
-                                    val id = tagDao.insert(newTag)
-                                    val resolved = if (id > 0L) newTag.copy(id = id) else (tagDao.findByName(tagName) ?: newTag)
-                                    resolved.also { tags.add(it) }
-                                }
-                            if (tag.id > 0L) {
-                                refs.add(TransactionTagCrossRef(transactionId = insertedTxId, tagId = tag.id))
+                suspend fun attachTags(insertedTxId: Long, rawTags: String) {
+                    if (rawTags.isBlank()) return
+                    val tagNames = rawTags.split(',', ';')
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinctBy { it.lowercase() }
+                    val refs = mutableListOf<TransactionTagCrossRef>()
+                    for (tagName in tagNames) {
+                        val tag = tags.firstOrNull { it.name.equals(tagName, ignoreCase = true) }
+                            ?: run {
+                                val newTag = TagEntity(name = tagName, colorHex = "#0F766E")
+                                val id = tagDao.insert(newTag)
+                                val resolved = if (id > 0L) newTag.copy(id = id) else (tagDao.findByName(tagName) ?: newTag)
+                                resolved.also { tags.add(it) }
                             }
-                        }
-                        if (refs.isNotEmpty()) {
-                            transactionDao.insertTagCrossRefs(refs)
+                        if (tag.id > 0L) {
+                            refs.add(TransactionTagCrossRef(transactionId = insertedTxId, tagId = tag.id))
                         }
                     }
+                    if (refs.isNotEmpty()) {
+                        transactionDao.insertTagCrossRefs(refs)
+                    }
+                }
 
-                    imported += 1
+                if (mapping.preset == CsvImportPreset.YNAB || YnabImporter.usesOutflowInflowColumns(mapping)) {
+                    val ynab = YnabImporter.buildYnabRows(preview, mapping, zoneId)
+                    for (r in ynab.rows) {
+                        if (skipDuplicates && (r.localDate to r.amountMinor) in existingDupKeys) {
+                            continue
+                        }
+                        val account = resolveOrCreateAccount(r.accountName, r.currencyCode)
+                        val toAccount = if (r.type == TransactionType.TRANSFER && !r.transferToAccountName.isNullOrBlank()) {
+                            resolveOrCreateAccount(r.transferToAccountName, r.currencyCode)
+                        } else {
+                            null
+                        }
+                        val desiredCatType = if (r.type == TransactionType.INCOME) CategoryType.INCOME else CategoryType.EXPENSE
+                        val category = if (r.type == TransactionType.TRANSFER) {
+                            null
+                        } else {
+                            resolveOrCreateCategory(r.categoryName.orEmpty(), desiredCatType)
+                        }
+                        val subCategory = if (category != null && !r.subCategoryName.isNullOrBlank() && r.type != TransactionType.TRANSFER) {
+                            resolveOrCreateSubCategory(category, r.subCategoryName, desiredCatType)
+                        } else {
+                            null
+                        }
+
+                        val insertedTxId = transactionDao.insertTransaction(
+                            TransactionEntity(
+                                type = r.type,
+                                amountMinor = r.amountMinor,
+                                accountId = account.id,
+                                toAccountId = toAccount?.id?.takeIf { it != account.id },
+                                categoryId = if (r.type == TransactionType.REFUND || r.type == TransactionType.TRANSFER) null else category?.id,
+                                subCategoryId = if (r.type == TransactionType.REFUND || r.type == TransactionType.TRANSFER) null else subCategory?.id,
+                                refundForCategoryId = if (r.type == TransactionType.REFUND) category?.id else null,
+                                payeeName = r.payeeName,
+                                note = r.note?.take(TransactionRepository.MAX_NOTE_LENGTH),
+                                timestampMillis = r.timestampMillis,
+                                hasTime = r.hasTime,
+                                currencyCode = r.currencyCode ?: account.currencyCode,
+                            ),
+                        )
+                        attachTags(insertedTxId, r.tagText.orEmpty())
+                        imported += 1
+                    }
+                } else {
+                    for (row in preview.rows) {
+                        val rawAmount = row.getOrNull(mapping.amountIndex).orEmpty()
+                        val parsedMinor = CsvImportPresets.parseCsvAmountMinor(rawAmount)
+                            ?: continue
+                        val rawType = mapping.typeIndex?.let { row.getOrNull(it) }?.trim()
+                        val txType = CsvImportPresets.resolveTransactionType(
+                            rawType = rawType,
+                            signedAmountMinor = parsedMinor,
+                            preset = mapping.preset,
+                        )
+                        val absMinor = kotlin.math.abs(parsedMinor)
+                        if (absMinor == 0L) continue
+
+                        val rawDate = row.getOrNull(mapping.dateIndex).orEmpty()
+                        val timestampMillis = CsvImportPresets.parseFlexibleDate(rawDate, zoneId)
+                            ?: System.currentTimeMillis()
+                        if (skipDuplicates) {
+                            val rowDate = Instant.ofEpochMilli(timestampMillis).atZone(zoneId).toLocalDate()
+                            if ((rowDate to absMinor) in existingDupKeys) continue
+                        }
+
+                        val rowCurrency = mapping.currencyIndex?.let { row.getOrNull(it) }?.trim()?.uppercase()
+                            ?.takeIf { it.isNotEmpty() }
+
+                        val accountName = mapping.accountIndex?.let { row.getOrNull(it) }?.trim().orEmpty()
+                        val account = resolveOrCreateAccount(accountName, rowCurrency)
+
+                        val catName = mapping.categoryIndex?.let { row.getOrNull(it) }?.trim().orEmpty()
+                        val desiredCatType = if (txType == TransactionType.INCOME) CategoryType.INCOME else CategoryType.EXPENSE
+                        val category = resolveOrCreateCategory(catName, desiredCatType)
+
+                        val subCatName = mapping.subCategoryIndex?.let { row.getOrNull(it) }?.trim().orEmpty()
+                        val subCategory = if (txType != TransactionType.TRANSFER) {
+                            resolveOrCreateSubCategory(category, subCatName, desiredCatType)
+                        } else {
+                            null
+                        }
+
+                        val payee = mapping.payeeIndex?.let { row.getOrNull(it) }?.trim()?.takeIf { it.isNotEmpty() }
+                        val note = mapping.noteIndex?.let { row.getOrNull(it) }?.trim()?.take(TransactionRepository.MAX_NOTE_LENGTH)
+                            ?.takeIf { it.isNotEmpty() }
+
+                        val insertedTxId = transactionDao.insertTransaction(
+                            TransactionEntity(
+                                type = txType,
+                                amountMinor = absMinor,
+                                accountId = account.id,
+                                categoryId = if (txType == TransactionType.REFUND || txType == TransactionType.TRANSFER) null else category.id,
+                                subCategoryId = if (txType == TransactionType.REFUND || txType == TransactionType.TRANSFER) null else subCategory?.id,
+                                refundForCategoryId = if (txType == TransactionType.REFUND) category.id else null,
+                                payeeName = payee,
+                                note = note,
+                                timestampMillis = timestampMillis,
+                                hasTime = rawDate.contains(":"),
+                                currencyCode = rowCurrency ?: account.currencyCode,
+                            ),
+                        )
+
+                        val rawTags = mapping.tagIndex?.let { row.getOrNull(it) }.orEmpty()
+                        attachTags(insertedTxId, rawTags)
+                        imported += 1
+                    }
                 }
             }
             imported

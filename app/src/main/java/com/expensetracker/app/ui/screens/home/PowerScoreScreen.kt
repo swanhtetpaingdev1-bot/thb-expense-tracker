@@ -157,6 +157,7 @@ fun PowerScoreScreen(
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        val semantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -167,7 +168,7 @@ fun PowerScoreScreen(
                                 text = "${summary.freezesAvailable} / ${summary.maxFreezes}",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF0891B2),
+                                color = semantic.accentCyan,
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -176,8 +177,8 @@ fun PowerScoreScreen(
                                 Surface(
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(14.dp),
-                                    color = if (filled) Color(0xFF0891B2).copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                    border = if (filled) BorderStroke(1.dp, Color(0xFF0891B2)) else null,
+                                    color = if (filled) semantic.accentCyan.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                    border = if (filled) BorderStroke(1.dp, semantic.accentCyan) else null,
                                 ) {
                                     Column(
                                         modifier = Modifier.padding(vertical = 10.dp),
@@ -186,12 +187,12 @@ fun PowerScoreScreen(
                                         Text(
                                             text = if (filled) "❄" else "○",
                                             style = MaterialTheme.typography.titleLarge,
-                                            color = if (filled) Color(0xFF0891B2) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = if (filled) semantic.accentCyan else MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                         Text(
                                             text = if (filled) "Ready" else "Empty",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (filled) Color(0xFF0891B2) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = if (filled) semantic.accentCyan else MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                 }
@@ -200,13 +201,13 @@ fun PowerScoreScreen(
                         if (summary.autoAppliedFreezeYesterday) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = Color(0xFF0891B2).copy(alpha = 0.12f),
+                                color = semantic.refundContainer,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
                                     text = "❄ A streak freeze automatically protected yesterday so your streak stayed intact.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFF0E7490),
+                                    color = semantic.onRefundContainer,
                                     modifier = Modifier.padding(10.dp),
                                 )
                             }
@@ -222,6 +223,7 @@ fun PowerScoreScreen(
 
             // 3. Catch-up Week shortcut
             item(key = "catchup_link") {
+                val linkSemantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -239,13 +241,13 @@ fun PowerScoreScreen(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xFFEA580C).copy(alpha = 0.14f)),
+                                .background(linkSemantic.accentOrange.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_calendar),
                                 contentDescription = null,
-                                tint = Color(0xFFEA580C),
+                                tint = linkSemantic.accentOrange,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -331,15 +333,16 @@ private fun BadgeCard(
     badge: PowerBadge,
     modifier: Modifier = Modifier,
 ) {
+    val semantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
     val accent = when (badge.id) {
-        PowerBadgeId.FIRST_ENTRY -> Color(0xFF16A34A)
-        PowerBadgeId.STREAK_7 -> Color(0xFFEA580C)
-        PowerBadgeId.STREAK_30 -> Color(0xFFDC2626)
-        PowerBadgeId.ENTRIES_50 -> Color(0xFF0284C7)
-        PowerBadgeId.ENTRIES_100 -> Color(0xFF7C3AED)
-        PowerBadgeId.FIRST_BUDGET -> Color(0xFF0F766E)
-        PowerBadgeId.FIRST_GOAL -> Color(0xFFD97706)
-        PowerBadgeId.FIRST_RECEIPT -> Color(0xFFDB2777)
+        PowerBadgeId.FIRST_ENTRY -> semantic.success
+        PowerBadgeId.STREAK_7 -> semantic.accentOrange
+        PowerBadgeId.STREAK_30 -> semantic.expense
+        PowerBadgeId.ENTRIES_50 -> semantic.transfer
+        PowerBadgeId.ENTRIES_100 -> semantic.accentPurple
+        PowerBadgeId.FIRST_BUDGET -> MaterialTheme.colorScheme.primary
+        PowerBadgeId.FIRST_GOAL -> semantic.warning
+        PowerBadgeId.FIRST_RECEIPT -> semantic.accentPink
     }
     val iconRes = when (badge.id) {
         PowerBadgeId.FIRST_ENTRY, PowerBadgeId.ENTRIES_50, PowerBadgeId.ENTRIES_100 -> R.drawable.ic_list

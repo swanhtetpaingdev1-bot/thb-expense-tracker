@@ -73,6 +73,14 @@ data class CsvPreview(
     val rows: List<List<String>>,
 )
 
+data class CsvImportSource(
+    val sourceName: String,
+    val isZipArchive: Boolean,
+    val candidates: List<com.expensetracker.app.domain.export.YnabCsvCandidate>,
+    val selectedCandidateIndex: Int,
+    val preview: CsvPreview,
+)
+
 data class CsvColumnMapping(
     val dateIndex: Int,
     val amountIndex: Int,
@@ -85,4 +93,8 @@ data class CsvColumnMapping(
     val currencyIndex: Int? = null,
     val tagIndex: Int? = null,
     val preset: com.expensetracker.app.domain.export.CsvImportPreset = com.expensetracker.app.domain.export.CsvImportPreset.AUTO_CUSTOM,
+    val outflowIndex: Int? = null,
+    val inflowIndex: Int? = null,
+    val skipStartingBalances: Boolean = true,
+    val importYnabTransfers: Boolean = true,
 )

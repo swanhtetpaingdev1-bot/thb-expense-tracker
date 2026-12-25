@@ -10,7 +10,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -80,9 +79,12 @@ import com.expensetracker.app.data.repository.BackupFileKind
 import com.expensetracker.app.data.repository.BackupRepository
 import com.expensetracker.app.data.repository.BackupRestoreStats
 import com.expensetracker.app.data.repository.CsvColumnMapping
+import com.expensetracker.app.data.repository.CsvImportSource
 import com.expensetracker.app.data.repository.CsvPreview
 import com.expensetracker.app.domain.export.AiSummaryOptions
 import com.expensetracker.app.domain.export.PdfReportExporter
+import com.expensetracker.app.domain.theme.ThemeMode
+import com.expensetracker.app.domain.theme.ThemeScheduleResolver
 import com.expensetracker.app.ui.AppUiState
 import com.expensetracker.app.ui.components.AiSummarySheet
 import com.expensetracker.app.ui.security.AppLockManager
@@ -103,6 +105,8 @@ private val currencyPresets = listOf(
 @Composable
 fun SettingsScreen(
     uiState: AppUiState,
+    resolvedIsDark: Boolean,
+    resolvedNightScheduleActive: Boolean,
     onOpenSecuritySettings: () -> Unit,
     onOpenManageCategories: () -> Unit,
     onOpenManageAccounts: () -> Unit,
@@ -115,6 +119,10 @@ fun SettingsScreen(
     onSetCurrency: (String, String) -> Unit,
     onSetDecimalMode: (DecimalMode) -> Unit,
     onSetTextSizeScale: (TextSizeScale) -> Unit,
+    onSetThemeMode: (ThemeMode) -> Unit,
+    onSetAmoledDarkEnabled: (Boolean) -> Unit,
+    onSetNightScheduleEnabled: (Boolean) -> Unit,
+    onSetNightScheduleWindow: (Int, Int) -> Unit,
     onSetThemePalette: (ThemePalette) -> Unit,
     onSetUseDynamicColor: (Boolean) -> Unit,
     onSetShowTransactionTime: (Boolean) -> Unit,
@@ -127,7 +135,7 @@ fun SettingsScreen(
     onBuildAiSummary: (AiSummaryOptions) -> String,
     onExportCsv: (Uri, (Result<Int>) -> Unit) -> Unit,
     onShareCsv: ((Result<Intent>) -> Unit) -> Unit,
-    onLoadCsvPreview: (Uri, (Result<CsvPreview>) -> Unit) -> Unit,
+    onLoadCsvImportSource: (Uri, (Result<CsvImportSource>) -> Unit) -> Unit,
     onImportMappedCsv: (CsvPreview, CsvColumnMapping, Boolean, (Result<Int>) -> Unit) -> Unit,
     onExportPdfReport: (Uri, (Result<Int>) -> Unit) -> Unit,
 ) {
@@ -135,14 +143,15 @@ fun SettingsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val prefs = uiState.preferences
-    val darkTheme = isSystemInDarkTheme()
 
     var showCurrencyDialog by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
+    var showNightStartPicker by remember { mutableStateOf(false) }
+    var showNightEndPicker by remember { mutableStateOf(false) }
     var showAiSummarySheet by remember { mutableStateOf(false) }
     var pendingEncryptedExportUri by remember { mutableStateOf<Uri?>(null) }
     var pendingRestoreInspection by remember { mutableStateOf<BackupFileInspection?>(null) }
-    var csvPreview by remember { mutableStateOf<CsvPreview?>(null) }
+    var csvImportSource by remember { mutableStateOf<CsvImportSource?>(null) }
 
     val showMessage: (String) -> Unit = { msg ->
         scope.launch { snackbarHostState.showSnackbar(msg) }
@@ -219,9 +228,9 @@ fun SettingsScreen(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            onLoadCsvPreview(uri) { result ->
-                result.onSuccess { preview -> csvPreview = preview }
-                    .onFailure { showMessage(it.message ?: "Failed to read CSV file") }
+            onLoadCsvImportSource(uri) { result ->
+                result.onSuccess { source -> csvImportSource = source }
+                    .onFailure { showMessage(it.message ?: "Failed to read CSV / YNAB file") }
             }
         }
     }
@@ -395,6 +404,62 @@ fun SettingsScreen(
                     }
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+                    Text("Theme Mode", style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.height(6.dp))
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        ThemeMode.entries.forEachIndexed { idx, mode ->
+                            SegmentedButton(
+                                selected = prefs.themeMode == mode,
+                                onClick = { onSetThemeMode(mode) },
+                                shape = SegmentedButtonDefaults.itemShape(idx, ThemeMode.entries.size),
+                                label = { Text(mode.label) },
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    SettingsSwitchRow(
+                        title = "AMOLED True Black",
+                        subtitle = "Pure #000000 background & subtle dark cards whenever dark mode is active",
+                        checked = prefs.amoledDarkEnabled,
+                        onCheckedChange = onSetAmoledDarkEnabled,
+                    )
+
+                    Spacer(Modifier.height(6.dp))
+                    SettingsSwitchRow(
+                        title = "Auto Night Mode schedule",
+                        subtitle = buildString {
+                            append("Automatically switch to dark")
+                            if (prefs.amoledDarkEnabled) append(" (AMOLED)")
+                            append(" from ${ThemeScheduleResolver.formatMinuteOfDay(prefs.nightStartMinuteOfDay)} to ${ThemeScheduleResolver.formatMinuteOfDay(prefs.nightEndMinuteOfDay)}")
+                            if (resolvedNightScheduleActive) append(" · Active now")
+                        },
+                        checked = prefs.nightScheduleEnabled,
+                        onCheckedChange = onSetNightScheduleEnabled,
+                    )
+
+                    if (prefs.nightScheduleEnabled) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                modifier = Modifier.weight(1f),
+                                onClick = { showNightStartPicker = true },
+                            ) {
+                                Text("Start: ${ThemeScheduleResolver.formatMinuteOfDay(prefs.nightStartMinuteOfDay)}")
+                            }
+                            OutlinedButton(
+                                modifier = Modifier.weight(1f),
+                                onClick = { showNightEndPicker = true },
+                            ) {
+                                Text("End: ${ThemeScheduleResolver.formatMinuteOfDay(prefs.nightEndMinuteOfDay)}")
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
                     Text("Color Theme", style = MaterialTheme.typography.labelLarge)
                     Spacer(Modifier.height(8.dp))
                     Row(
@@ -402,7 +467,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         ThemePalette.entries.forEach { palette ->
-                            val swatch = paletteColorScheme(palette, darkTheme).primary
+                            val swatch = paletteColorScheme(palette, resolvedIsDark, prefs.amoledDarkEnabled).primary
                             FilterChip(
                                 selected = prefs.themePalette == palette && !prefs.useDynamicColor,
                                 onClick = {
@@ -625,10 +690,19 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 AppLockManager.suppressNextAutoLock()
-                                importCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*"))
+                                importCsvLauncher.launch(
+                                    arrayOf(
+                                        "application/zip",
+                                        "application/x-zip-compressed",
+                                        "text/csv",
+                                        "text/comma-separated-values",
+                                        "text/plain",
+                                        "*/*",
+                                    ),
+                                )
                             },
                         ) {
-                            Text("Import CSV")
+                            Text("Import CSV / YNAB .zip")
                         }
                     }
                 }
@@ -681,6 +755,62 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showTimePicker = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showNightStartPicker) {
+        val timeState = rememberTimePickerState(
+            initialHour = ThemeScheduleResolver.hourOf(prefs.nightStartMinuteOfDay),
+            initialMinute = ThemeScheduleResolver.minutePartOf(prefs.nightStartMinuteOfDay),
+            is24Hour = true,
+        )
+        AlertDialog(
+            onDismissRequest = { showNightStartPicker = false },
+            title = { Text("Night Mode Start Time") },
+            text = { TimePicker(state = timeState) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val startMin = ThemeScheduleResolver.minuteOfDay(timeState.hour, timeState.minute)
+                        onSetNightScheduleWindow(startMin, prefs.nightEndMinuteOfDay)
+                        showNightStartPicker = false
+                        showMessage("Night Mode starts at ${ThemeScheduleResolver.formatMinuteOfDay(startMin)}")
+                    },
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNightStartPicker = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showNightEndPicker) {
+        val timeState = rememberTimePickerState(
+            initialHour = ThemeScheduleResolver.hourOf(prefs.nightEndMinuteOfDay),
+            initialMinute = ThemeScheduleResolver.minutePartOf(prefs.nightEndMinuteOfDay),
+            is24Hour = true,
+        )
+        AlertDialog(
+            onDismissRequest = { showNightEndPicker = false },
+            title = { Text("Night Mode End Time") },
+            text = { TimePicker(state = timeState) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val endMin = ThemeScheduleResolver.minuteOfDay(timeState.hour, timeState.minute)
+                        onSetNightScheduleWindow(prefs.nightStartMinuteOfDay, endMin)
+                        showNightEndPicker = false
+                        showMessage("Night Mode ends at ${ThemeScheduleResolver.formatMinuteOfDay(endMin)}")
+                    },
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNightEndPicker = false }) { Text("Cancel") }
             },
         )
     }
@@ -765,17 +895,17 @@ fun SettingsScreen(
         )
     }
 
-    val preview = csvPreview
-    if (preview != null) {
+    val activeImportSource = csvImportSource
+    if (activeImportSource != null) {
         CsvImportSheet(
-            preview = preview,
+            importSource = activeImportSource,
             existingTransactions = uiState.allTransactions,
             primaryCurrencyCode = prefs.currencyCode,
-            onDismiss = { csvPreview = null },
-            onImport = { mapping, skipDuplicates, onResult ->
+            onDismiss = { csvImportSource = null },
+            onImport = { preview, mapping, skipDuplicates, onResult ->
                 onImportMappedCsv(preview, mapping, skipDuplicates) { result ->
                     result.onSuccess { count ->
-                        showMessage("Imported $count transactions from CSV")
+                        showMessage("Imported $count transactions")
                     }
                     onResult(result)
                 }

@@ -137,6 +137,7 @@ fun LoansScreen(
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 ) {
+                    val semantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -147,7 +148,7 @@ fun LoansScreen(
                                 MoneyFormatter.format(lentTotal, uiState.formatConfig),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF16A34A),
+                                color = semantic.income,
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
@@ -156,7 +157,7 @@ fun LoansScreen(
                                 MoneyFormatter.format(owedTotal, uiState.formatConfig),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFFDC2626),
+                                color = semantic.expense,
                             )
                         }
                     }
@@ -186,7 +187,8 @@ fun LoansScreen(
             } else {
                 items(items = filtered, key = { it.loanWithPayments.loan.id }) { summary ->
                     val loan = summary.loanWithPayments.loan
-                    val accent = if (loan.kind == LoanKind.LEND) Color(0xFF16A34A) else Color(0xFFD97706)
+                    val itemSemantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
+                    val accent = if (loan.kind == LoanKind.LEND) itemSemantic.income else itemSemantic.warning
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()

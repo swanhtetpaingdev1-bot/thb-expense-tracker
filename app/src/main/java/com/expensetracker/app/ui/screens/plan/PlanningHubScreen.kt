@@ -82,6 +82,8 @@ fun PlanningHubScreen(
             )
         },
     ) { innerPadding ->
+        val semantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
+        val primaryAccent = MaterialTheme.colorScheme.primary
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(innerPadding),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
@@ -90,7 +92,7 @@ fun PlanningHubScreen(
             item(key = "budgets") {
                 PlanToolCard(
                     iconRes = R.drawable.ic_plan,
-                    accent = Color(0xFF0F766E),
+                    accent = primaryAccent,
                     title = "Budgets & Money Plan",
                     subtitle = if (activeBudgets.isEmpty()) {
                         "Rollover limits, 80%/100% alerts & 50/30/20 split"
@@ -108,7 +110,7 @@ fun PlanningHubScreen(
             item(key = "recurring") {
                 PlanToolCard(
                     iconRes = R.drawable.ic_repeat,
-                    accent = Color(0xFF0284C7),
+                    accent = semantic.transfer,
                     title = "Recurring & Subscriptions",
                     subtitle = "$activeRules active rule(s) · ${subs.activeCount} subscription(s)",
                     metric = if (subs.activeCount > 0) {
@@ -123,7 +125,7 @@ fun PlanningHubScreen(
             item(key = "goals") {
                 PlanToolCard(
                     iconRes = R.drawable.ic_goal,
-                    accent = Color(0xFF16A34A),
+                    accent = semantic.success,
                     title = "Savings Goals",
                     subtitle = if (activeGoals.isEmpty()) {
                         "Set targets, log deposits & reorder priorities"
@@ -138,7 +140,7 @@ fun PlanningHubScreen(
             item(key = "pots") {
                 PlanToolCard(
                     iconRes = R.drawable.ic_pot,
-                    accent = Color(0xFF7C3AED),
+                    accent = semantic.accentPurple,
                     title = "Accounts & Savings Pots",
                     subtitle = "${pots.size} savings pot(s) · Transfer freely without inflating spend",
                     metric = MoneyFormatter.format(totalPotBalance, uiState.formatConfig),
@@ -149,7 +151,7 @@ fun PlanningHubScreen(
             item(key = "loans") {
                 PlanToolCard(
                     iconRes = R.drawable.ic_loan,
-                    accent = Color(0xFFD97706),
+                    accent = semantic.warning,
                     title = "Lend, Borrow & Loans",
                     subtitle = "Owed to me ${MoneyFormatter.format(lentRemaining, uiState.formatConfig)} · I owe ${MoneyFormatter.format(owedRemaining, uiState.formatConfig)}",
                     metric = "${activeLoans.size} open",
@@ -160,7 +162,7 @@ fun PlanningHubScreen(
             item(key = "trips") {
                 PlanToolCard(
                     iconRes = R.drawable.ic_cat_travel,
-                    accent = Color(0xFF0891B2),
+                    accent = semantic.accentCyan,
                     title = "Trips & Travel",
                     subtitle = if (uiState.tripSummaries.isEmpty()) {
                         "Track multi-currency trip budgets & tagged expenses"
@@ -179,7 +181,7 @@ fun PlanningHubScreen(
             item(key = "groups") {
                 PlanToolCard(
                     iconRes = R.drawable.ic_split,
-                    accent = Color(0xFF7C3AED),
+                    accent = semantic.accentPurple,
                     title = "Group Expenses",
                     subtitle = if (activeGroups.isEmpty()) {
                         "Offline flatmate/trip bill splitting & settlements"
@@ -199,7 +201,7 @@ fun PlanningHubScreen(
             item(key = "fi_net_worth") {
                 PlanToolCard(
                     iconRes = R.drawable.ic_investment,
-                    accent = Color(0xFF0F766E),
+                    accent = primaryAccent,
                     title = "Path to FI & Net Worth",
                     subtitle = "${uiState.investmentHoldings.size} holding(s) · FI & Coast FI estimates",
                     metric = MoneyFormatter.format(uiState.netWorthSummary.totalNetWorthMinor, uiState.formatConfig),
@@ -210,7 +212,7 @@ fun PlanningHubScreen(
             item(key = "catchup_week") {
                 PlanToolCard(
                     iconRes = R.drawable.ic_streak,
-                    accent = Color(0xFFEA580C),
+                    accent = semantic.accentOrange,
                     title = "Catch-up Week",
                     subtitle = if (uiState.unloggedRecentDaysCount > 0) {
                         "${uiState.unloggedRecentDaysCount} unlogged day(s) in the last 7 days"

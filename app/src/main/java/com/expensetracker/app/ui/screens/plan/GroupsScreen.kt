@@ -313,9 +313,10 @@ fun GroupsScreen(
                     ) {
                         Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Balances & Who Owes Whom", style = MaterialTheme.typography.titleMedium)
+                            val balSemantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
                             selectedSummary.balances.forEach { bal ->
                                 val balColor = when {
-                                    bal.netBalanceMinor > 0L -> Color(0xFF16A34A)
+                                    bal.netBalanceMinor > 0L -> balSemantic.income
                                     bal.netBalanceMinor < 0L -> MaterialTheme.colorScheme.error
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 }
@@ -422,11 +423,12 @@ fun GroupsScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(bill.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                                        val billSemantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
                                         Text(
                                             text = "Paid by ${bill.paidByName} · $dateLabel" +
                                                 if (bill.isSettled) " · Settled" else "",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = if (bill.isSettled) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = if (bill.isSettled) billSemantic.success else MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                     Text(
@@ -618,8 +620,9 @@ private fun GroupListCard(
     onClick: () -> Unit,
 ) {
     val group = summary.groupWithDetails.group
+    val cardSemantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
     val netColor = when {
-        summary.myNetBalanceMinor > 0L -> Color(0xFF16A34A)
+        summary.myNetBalanceMinor > 0L -> cardSemantic.income
         summary.myNetBalanceMinor < 0L -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -639,13 +642,13 @@ private fun GroupListCard(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF7C3AED).copy(alpha = 0.14f)),
+                    .background(cardSemantic.accentPurple.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_split),
                     contentDescription = null,
-                    tint = Color(0xFF7C3AED),
+                    tint = cardSemantic.accentPurple,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -894,10 +897,11 @@ private fun LogSharedBillDialog(
                             MoneyFormatter.parseToMinorUnits(customTexts[it.id].orEmpty(), allowZero = true) ?: 0L
                         }
                         val diff = parsedTotalMinor - customSum
+                        val splitSemantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
                         Text(
                             text = if (diff == 0L) "Exact match ✓" else "Remaining to allocate: ${MoneyFormatter.format(diff, fmt, forceVisible = true)}",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (diff == 0L) Color(0xFF16A34A) else MaterialTheme.colorScheme.error,
+                            color = if (diff == 0L) splitSemantic.success else MaterialTheme.colorScheme.error,
                         )
                     }
                 }

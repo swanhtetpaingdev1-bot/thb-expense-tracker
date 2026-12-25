@@ -212,10 +212,11 @@ fun ReportsScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         if (flow.totalRefundsMinor > 0L) {
+                            val refundSemantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
                             Text(
                                 text = "Includes ${MoneyFormatter.format(flow.totalRefundsMinor, uiState.formatConfig)} in refunds subtracted from expense categories",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = Color(0xFF0891B2),
+                                color = refundSemantic.refund,
                                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                             )
                         }
@@ -300,6 +301,7 @@ fun ReportsScreen(
 
             // 2. Cash Flow
             item(key = "cash_flow") {
+                val flowSemantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(22.dp),
@@ -315,7 +317,7 @@ fun ReportsScreen(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Net Savings", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                            val netColor = if (flow.netSavingsMinor >= 0L) Color(0xFF16A34A) else Color(0xFFDC2626)
+                            val netColor = if (flow.netSavingsMinor >= 0L) flowSemantic.income else flowSemantic.expense
                             Text(
                                 text = MoneyFormatter.format(flow.netSavingsMinor, uiState.formatConfig),
                                 style = MaterialTheme.typography.titleMedium,
@@ -335,6 +337,7 @@ fun ReportsScreen(
             val comp = report.comparison
             if (comp != null) {
                 item(key = "period_comparison") {
+                    val compSemantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(22.dp),
@@ -352,7 +355,7 @@ fun ReportsScreen(
                                 val s = if (pct >= 0) "+" else "-"
                                 " ($s${abs(pct).roundToInt()}%)"
                             }.orEmpty()
-                            val deltaColor = if (comp.expenseDeltaMinor <= 0L) Color(0xFF16A34A) else Color(0xFFDC2626)
+                            val deltaColor = if (comp.expenseDeltaMinor <= 0L) compSemantic.income else compSemantic.expense
                             Text(
                                 text = "$deltaSign${MoneyFormatter.format(comp.expenseDeltaMinor, uiState.formatConfig)}$deltaPct vs previous period",
                                 style = MaterialTheme.typography.titleMedium,
@@ -365,6 +368,7 @@ fun ReportsScreen(
 
             // 4. Offline Insights (Creeping Categories, Repeat Charges, Budget Pace)
             item(key = "insights") {
+                val insightSemantic = com.expensetracker.app.ui.theme.ExpenseTrackerTheme.semanticColors
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(22.dp),
@@ -389,22 +393,23 @@ fun ReportsScreen(
                             )
                         } else {
                             if (insights.budgetPaceWarnings.isNotEmpty()) {
-                                Text("Budget Pace Alerts", style = MaterialTheme.typography.labelLarge, color = Color(0xFFD97706))
+                                Text("Budget Pace Alerts", style = MaterialTheme.typography.labelLarge, color = insightSemantic.warning)
                                 insights.budgetPaceWarnings.forEach { warn ->
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
-                                        color = Color(0xFFD97706).copy(alpha = 0.10f),
+                                        color = insightSemantic.warningContainer,
                                     ) {
                                         Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                             Text(
                                                 text = "${warn.budgetName} (${warn.periodLabel})",
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = FontWeight.SemiBold,
+                                                color = insightSemantic.onWarningContainer,
                                             )
                                             Text(
                                                 text = "On pace for ${MoneyFormatter.format(warn.projectedEndMinor, uiState.formatConfig)} (+${MoneyFormatter.format(warn.projectedOverrunMinor, uiState.formatConfig)} over limit)",
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = Color(0xFFB45309),
+                                                color = insightSemantic.onWarningContainer,
                                             )
                                         }
                                     }
@@ -412,11 +417,11 @@ fun ReportsScreen(
                             }
 
                             if (insights.creepingCategories.isNotEmpty()) {
-                                Text("Creeping Categories", style = MaterialTheme.typography.labelLarge, color = Color(0xFFDC2626))
+                                Text("Creeping Categories", style = MaterialTheme.typography.labelLarge, color = insightSemantic.expense)
                                 insights.creepingCategories.forEach { creep ->
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
-                                        color = Color(0xFFDC2626).copy(alpha = 0.08f),
+                                        color = insightSemantic.expenseContainer.copy(alpha = 0.55f),
                                     ) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth().padding(10.dp),
@@ -424,7 +429,12 @@ fun ReportsScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text(creep.categoryName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                                Text(
+                                                    text = creep.categoryName,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                )
                                                 Text(
                                                     text = "Baseline ${MoneyFormatter.format(creep.baselineAvgMinor, uiState.formatConfig)} → ${MoneyFormatter.format(creep.currentNetMinor, uiState.formatConfig)}",
                                                     style = MaterialTheme.typography.bodySmall,
@@ -435,7 +445,7 @@ fun ReportsScreen(
                                                 text = "+${creep.increasePercent}%",
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.Bold,
-                                                color = Color(0xFFDC2626),
+                                                color = insightSemantic.expense,
                                             )
                                         }
                                     }
