@@ -204,7 +204,7 @@ object AiSummaryBuilder {
         }
 
         val fiProjection = if (input.trailingMonthlyAverages.avgMonthlyExpenseMinor > 0L) {
-            FiCalculator.computeFiProjection(
+            FiCalculator.projectFi(
                 FiProjectionInput(
                     currentNetWorthMinor = input.netWorthSummary.totalNetWorthMinor,
                     monthlyExpensesMinor = input.trailingMonthlyAverages.avgMonthlyExpenseMinor,
