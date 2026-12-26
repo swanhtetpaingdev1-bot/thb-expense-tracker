@@ -141,4 +141,50 @@ class AccountStreakAndReminderTest {
         assertFalse(muted.isReady)
         assertTrue(muted.summaryMessage().contains("muted", ignoreCase = true))
     }
+
+    @Test
+    fun computeNextTriggerDateTime_firesTodayWhenPickedSecondsAheadAndRollsTomorrowAfterFire() {
+        val zone = ZoneId.of("Asia/Bangkok")
+        // User at 12:27:30 sets reminder to 12:28 -> should fire TODAY at 12:28:00 (not skipped to tomorrow)
+        val thirtySecondsBefore = ZonedDateTime.of(2026, 12, 26, 12, 27, 30, 0, zone)
+        val userScheduled = DailyReminderScheduler.computeNextTriggerDateTime(
+            now = thirtySecondsBefore,
+            targetHour = 12,
+            targetMinute = 28,
+            afterFire = false,
+        )
+        assertEquals(ZonedDateTime.of(2026, 12, 26, 12, 28, 0, 0, zone), userScheduled)
+        assertEquals(
+            "Next: Today at 12:28",
+            DailyReminderScheduler.formatNextReminderLabel(thirtySecondsBefore, 12, 28),
+        )
+
+        // When receiver fires slightly early (12:27:59) and reschedules with afterFire = true -> rolls to TOMORROW
+        val earlyWake = ZonedDateTime.of(2026, 12, 26, 12, 27, 59, 0, zone)
+        val afterFireScheduled = DailyReminderScheduler.computeNextTriggerDateTime(
+            now = earlyWake,
+            targetHour = 12,
+            targetMinute = 28,
+            afterFire = true,
+        )
+        assertEquals(ZonedDateTime.of(2026, 12, 27, 12, 28, 0, 0, zone), afterFireScheduled)
+
+        // Past target time -> label shows Tomorrow
+        val pastTime = ZonedDateTime.of(2026, 12, 26, 21, 5, 0, 0, zone)
+        assertEquals(
+            "Next: Tomorrow at 21:00",
+            DailyReminderScheduler.formatNextReminderLabel(pastTime, 21, 0),
+        )
+    }
+
+    @Test
+    fun dailyReminderContent_alwaysProvidesNotificationForLoggedAndUnloggedDays() {
+        val unlogged = com.expensetracker.app.domain.reminder.DailyReminderContent.buildMessage(hasLoggedToday = false)
+        assertEquals("Money Flow — Daily Check-in", unlogged.title)
+        assertTrue(unlogged.body.contains("log today", ignoreCase = true))
+
+        val logged = com.expensetracker.app.domain.reminder.DailyReminderContent.buildMessage(hasLoggedToday = true)
+        assertEquals("Money Flow — Daily Check-in", logged.title)
+        assertTrue(logged.body.contains("logged", ignoreCase = true))
+    }
 }

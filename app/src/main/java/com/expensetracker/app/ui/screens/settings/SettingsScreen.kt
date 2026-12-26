@@ -55,6 +55,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,6 +87,7 @@ import com.expensetracker.app.data.repository.CsvImportSource
 import com.expensetracker.app.data.repository.CsvPreview
 import com.expensetracker.app.domain.export.AiSummaryOptions
 import com.expensetracker.app.domain.export.PdfReportExporter
+import com.expensetracker.app.domain.reminder.DailyReminderScheduler
 import com.expensetracker.app.domain.reminder.NotificationHelper
 import com.expensetracker.app.domain.reminder.NotificationPostResult
 import com.expensetracker.app.domain.theme.ThemeMode
@@ -94,7 +96,9 @@ import com.expensetracker.app.ui.AppUiState
 import com.expensetracker.app.ui.components.AiSummarySheet
 import com.expensetracker.app.ui.security.AppLockManager
 import com.expensetracker.app.ui.theme.paletteColorScheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.ZonedDateTime
 import java.util.Locale
 
 private val currencyPresets = listOf(
@@ -165,15 +169,31 @@ fun SettingsScreen(
     var csvImportSource by remember { mutableStateOf<CsvImportSource?>(null) }
     var pendingNotificationAction by remember { mutableStateOf<PendingNotificationAction?>(null) }
     var notificationHealth by remember { mutableStateOf(NotificationHelper.getHealthStatus(context)) }
+    var canScheduleExactAlarms by remember { mutableStateOf(DailyReminderScheduler.canScheduleExactAlarms(context)) }
+    var nowForReminderLabel by remember { mutableStateOf(ZonedDateTime.now()) }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, prefs.dailyReminderEnabled, prefs.dailyReminderHour, prefs.dailyReminderMinute) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationHealth = NotificationHelper.getHealthStatus(context)
+                val exactNow = DailyReminderScheduler.canScheduleExactAlarms(context)
+                if (exactNow && !canScheduleExactAlarms && prefs.dailyReminderEnabled) {
+                    DailyReminderScheduler.scheduleNext(context, prefs.dailyReminderHour, prefs.dailyReminderMinute)
+                }
+                canScheduleExactAlarms = exactNow
+                nowForReminderLabel = ZonedDateTime.now()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(prefs.dailyReminderEnabled, prefs.dailyReminderHour, prefs.dailyReminderMinute) {
+        nowForReminderLabel = ZonedDateTime.now()
+        while (prefs.dailyReminderEnabled) {
+            delay(30_000L)
+            nowForReminderLabel = ZonedDateTime.now()
+        }
     }
 
     val showMessage: (String) -> Unit = { msg ->
@@ -568,8 +588,8 @@ fun SettingsScreen(
             item(key = "reminder") {
                 SettingsSectionCard(title = "Reminders & Notifications") {
                     SettingsSwitchRow(
-                        title = "Gentle daily nudge",
-                        subtitle = "Only notifies if nothing was logged or marked \"Nothing spent today\"",
+                        title = "Daily reminder",
+                        subtitle = "Always reminds you at your chosen time, even if you already logged today",
                         checked = prefs.dailyReminderEnabled,
                         onCheckedChange = { enable ->
                             if (!enable) {
@@ -582,12 +602,20 @@ fun SettingsScreen(
                                     AppLockManager.suppressNextAutoLock()
                                     notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 } else {
+                                    val now = ZonedDateTime.now()
+                                    nowForReminderLabel = now
                                     onUpdateDailyReminder(true, prefs.dailyReminderHour, prefs.dailyReminderMinute)
                                     notificationHealth = NotificationHelper.getHealthStatus(context)
+                                    canScheduleExactAlarms = DailyReminderScheduler.canScheduleExactAlarms(context)
                                     if (!notificationHealth.isReady) {
                                         showMessage("Reminder saved, but ${notificationHealth.summaryMessage()}")
                                     } else {
-                                        showMessage("Reminder scheduled for ${formatTime(prefs.dailyReminderHour, prefs.dailyReminderMinute)}")
+                                        val nextLabel = DailyReminderScheduler.formatNextReminderLabel(
+                                            now,
+                                            prefs.dailyReminderHour,
+                                            prefs.dailyReminderMinute,
+                                        )
+                                        showMessage("Daily reminder on · $nextLabel")
                                     }
                                 }
                             }
@@ -599,7 +627,10 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f),
+                        ) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_notification),
                                 contentDescription = null,
@@ -607,13 +638,64 @@ fun SettingsScreen(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "Reminder time: ${formatTime(prefs.dailyReminderHour, prefs.dailyReminderMinute)}",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
+                            Column {
+                                Text(
+                                    text = "Reminder time: ${formatTime(prefs.dailyReminderHour, prefs.dailyReminderMinute)}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    text = if (prefs.dailyReminderEnabled) {
+                                        DailyReminderScheduler.formatNextReminderLabel(
+                                            nowForReminderLabel,
+                                            prefs.dailyReminderHour,
+                                            prefs.dailyReminderMinute,
+                                        )
+                                    } else {
+                                        "Reminder is off"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (prefs.dailyReminderEnabled) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
                         }
                         TextButton(onClick = { showTimePicker = true }) {
                             Text("Set Time")
+                        }
+                    }
+
+                    if (prefs.dailyReminderEnabled && !canScheduleExactAlarms) {
+                        Spacer(Modifier.height(8.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Exact alarms are off — Android may delay reminders slightly.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = {
+                                        AppLockManager.suppressNextAutoLock()
+                                        DailyReminderScheduler.openExactAlarmSettings(context)
+                                    },
+                                ) {
+                                    Text("Allow")
+                                }
+                            }
                         }
                     }
 
@@ -691,7 +773,7 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Tip for Xiaomi / HyperOS: if scheduled reminders are delayed, allow Notifications and set Battery saver to No restrictions in App Info.",
+                        text = "Tip for Xiaomi / HyperOS: if scheduled reminders are delayed, allow Alarms & reminders and set Battery saver to No restrictions in App Info.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -884,9 +966,16 @@ fun SettingsScreen(
             confirmButton = {
                 Button(
                     onClick = {
+                        val now = ZonedDateTime.now()
+                        nowForReminderLabel = now
                         onUpdateDailyReminder(prefs.dailyReminderEnabled, timeState.hour, timeState.minute)
                         showTimePicker = false
-                        showMessage("Reminder time set to ${formatTime(timeState.hour, timeState.minute)}")
+                        val msg = if (prefs.dailyReminderEnabled) {
+                            "Reminder updated · ${DailyReminderScheduler.formatNextReminderLabel(now, timeState.hour, timeState.minute)}"
+                        } else {
+                            "Reminder time set to ${formatTime(timeState.hour, timeState.minute)}"
+                        }
+                        showMessage(msg)
                     },
                 ) {
                     Text("Save")
