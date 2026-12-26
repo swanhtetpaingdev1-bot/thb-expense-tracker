@@ -160,6 +160,9 @@ class AppContainer private constructor(context: Context) {
     }
 
     suspend fun checkAndNotifyBudgetAlerts(today: LocalDate = LocalDate.now()) {
+        if (!NotificationHelper.canPostNotifications(appContext, NotificationHelper.CHANNEL_BUDGET_ALERTS)) {
+            return
+        }
         val alerts = budgetRepository.evaluateAndMarkAlerts(today = today)
         if (alerts.isEmpty()) return
         val prefs = preferencesRepository.current()

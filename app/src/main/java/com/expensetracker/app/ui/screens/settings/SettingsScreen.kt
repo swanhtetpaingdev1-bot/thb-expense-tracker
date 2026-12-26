@@ -2,7 +2,6 @@ package com.expensetracker.app.ui.screens.settings
 
 import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -46,6 +45,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,6 +54,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,7 +69,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.expensetracker.app.R
 import com.expensetracker.app.data.local.preferences.DecimalMode
 import com.expensetracker.app.data.local.preferences.HomeLayoutMode
@@ -83,6 +86,8 @@ import com.expensetracker.app.data.repository.CsvImportSource
 import com.expensetracker.app.data.repository.CsvPreview
 import com.expensetracker.app.domain.export.AiSummaryOptions
 import com.expensetracker.app.domain.export.PdfReportExporter
+import com.expensetracker.app.domain.reminder.NotificationHelper
+import com.expensetracker.app.domain.reminder.NotificationPostResult
 import com.expensetracker.app.domain.theme.ThemeMode
 import com.expensetracker.app.domain.theme.ThemeScheduleResolver
 import com.expensetracker.app.ui.AppUiState
@@ -100,6 +105,11 @@ private val currencyPresets = listOf(
     "GBP" to "£",
     "SGD" to "S$",
 )
+
+private enum class PendingNotificationAction {
+    ENABLE_DAILY_REMINDER,
+    SEND_TEST_NOTIFICATION,
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -140,6 +150,7 @@ fun SettingsScreen(
     onExportPdfReport: (Uri, (Result<Int>) -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val prefs = uiState.preferences
@@ -152,20 +163,66 @@ fun SettingsScreen(
     var pendingEncryptedExportUri by remember { mutableStateOf<Uri?>(null) }
     var pendingRestoreInspection by remember { mutableStateOf<BackupFileInspection?>(null) }
     var csvImportSource by remember { mutableStateOf<CsvImportSource?>(null) }
+    var pendingNotificationAction by remember { mutableStateOf<PendingNotificationAction?>(null) }
+    var notificationHealth by remember { mutableStateOf(NotificationHelper.getHealthStatus(context)) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notificationHealth = NotificationHelper.getHealthStatus(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val showMessage: (String) -> Unit = { msg ->
         scope.launch { snackbarHostState.showSnackbar(msg) }
     }
 
+    val sendTestAndReport: () -> Unit = {
+        notificationHealth = NotificationHelper.getHealthStatus(context)
+        when (val result = NotificationHelper.sendTestNotification(context)) {
+            NotificationPostResult.Posted ->
+                showMessage("Test notification sent — check your notification shade.")
+            NotificationPostResult.PermissionDenied ->
+                showMessage("Blocked: notification permission denied. Open Notification Settings to allow.")
+            NotificationPostResult.NotificationsDisabled ->
+                showMessage("Blocked: notifications are disabled for Money Flow in system settings.")
+            is NotificationPostResult.ChannelBlocked ->
+                showMessage("Blocked: '${result.channelName}' notifications are muted in system settings.")
+            is NotificationPostResult.Failed ->
+                showMessage("Failed to post notification: ${result.reason}")
+        }
+    }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) {
-            onUpdateDailyReminder(true, prefs.dailyReminderHour, prefs.dailyReminderMinute)
-            showMessage("Daily reminder enabled for ${formatTime(prefs.dailyReminderHour, prefs.dailyReminderMinute)}")
-        } else {
-            onUpdateDailyReminder(false, prefs.dailyReminderHour, prefs.dailyReminderMinute)
-            showMessage("Notification permission denied. Reminder remains off.")
+        notificationHealth = NotificationHelper.getHealthStatus(context)
+        val action = pendingNotificationAction
+        pendingNotificationAction = null
+        when (action) {
+            PendingNotificationAction.SEND_TEST_NOTIFICATION -> {
+                if (granted) {
+                    sendTestAndReport()
+                } else {
+                    showMessage("Blocked: notification permission denied. Open Notification Settings to allow.")
+                }
+            }
+            PendingNotificationAction.ENABLE_DAILY_REMINDER, null -> {
+                if (granted) {
+                    onUpdateDailyReminder(true, prefs.dailyReminderHour, prefs.dailyReminderMinute)
+                    if (!notificationHealth.isReady) {
+                        showMessage("Reminder saved, but ${notificationHealth.summaryMessage()}")
+                    } else {
+                        showMessage("Daily reminder enabled for ${formatTime(prefs.dailyReminderHour, prefs.dailyReminderMinute)}")
+                    }
+                } else {
+                    onUpdateDailyReminder(false, prefs.dailyReminderHour, prefs.dailyReminderMinute)
+                    showMessage("Notification permission denied. Tap Open Notification Settings to allow.")
+                }
+            }
         }
     }
 
@@ -507,9 +564,9 @@ fun SettingsScreen(
                 }
             }
 
-            // Daily Reminder section
+            // Reminders & Notifications section
             item(key = "reminder") {
-                SettingsSectionCard(title = "Daily Reminder") {
+                SettingsSectionCard(title = "Reminders & Notifications") {
                     SettingsSwitchRow(
                         title = "Gentle daily nudge",
                         subtitle = "Only notifies if nothing was logged or marked \"Nothing spent today\"",
@@ -519,16 +576,19 @@ fun SettingsScreen(
                                 onUpdateDailyReminder(false, prefs.dailyReminderHour, prefs.dailyReminderMinute)
                             } else {
                                 val needsPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                    ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.POST_NOTIFICATIONS,
-                                    ) != PackageManager.PERMISSION_GRANTED
+                                    !NotificationHelper.hasNotificationPermission(context)
                                 if (needsPermission) {
+                                    pendingNotificationAction = PendingNotificationAction.ENABLE_DAILY_REMINDER
                                     AppLockManager.suppressNextAutoLock()
                                     notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 } else {
                                     onUpdateDailyReminder(true, prefs.dailyReminderHour, prefs.dailyReminderMinute)
-                                    showMessage("Reminder scheduled for ${formatTime(prefs.dailyReminderHour, prefs.dailyReminderMinute)}")
+                                    notificationHealth = NotificationHelper.getHealthStatus(context)
+                                    if (!notificationHealth.isReady) {
+                                        showMessage("Reminder saved, but ${notificationHealth.summaryMessage()}")
+                                    } else {
+                                        showMessage("Reminder scheduled for ${formatTime(prefs.dailyReminderHour, prefs.dailyReminderMinute)}")
+                                    }
                                 }
                             }
                         },
@@ -556,6 +616,85 @@ fun SettingsScreen(
                             Text("Set Time")
                         }
                     }
+
+                    if (!notificationHealth.isReady) {
+                        Spacer(Modifier.height(8.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = notificationHealth.summaryMessage(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                                TextButton(
+                                    onClick = {
+                                        AppLockManager.suppressNextAutoLock()
+                                        NotificationHelper.openAppNotificationSettings(context)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = "Open Notification Settings",
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                val needsPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !NotificationHelper.hasNotificationPermission(context)
+                                if (needsPermission) {
+                                    pendingNotificationAction = PendingNotificationAction.SEND_TEST_NOTIFICATION
+                                    AppLockManager.suppressNextAutoLock()
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    sendTestAndReport()
+                                }
+                            },
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_notification),
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Send test notification")
+                        }
+                        TextButton(
+                            onClick = {
+                                AppLockManager.suppressNextAutoLock()
+                                NotificationHelper.openAppNotificationSettings(context)
+                            },
+                        ) {
+                            Text("System")
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Tip for Xiaomi / HyperOS: if scheduled reminders are delayed, allow Notifications and set Battery saver to No restrictions in App Info.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
 

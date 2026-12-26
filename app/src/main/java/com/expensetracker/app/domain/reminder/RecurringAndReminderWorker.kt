@@ -1,14 +1,15 @@
 package com.expensetracker.app.domain.reminder
 
 import android.content.Context
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
-import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.expensetracker.app.data.repository.AppContainer
 import com.expensetracker.app.domain.finance.MoneyFormatConfig
 import com.expensetracker.app.domain.finance.MoneyFormatter
+import kotlinx.coroutines.CancellationException
 import java.time.LocalDate
 import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
@@ -18,7 +19,18 @@ object RecurringAndReminderScheduler {
     private const val DEFAULT_HOUR = 8
     private const val DEFAULT_MINUTE = 30
 
-    fun scheduleNext(context: Context) {
+    fun ensureScheduled(context: Context) {
+        scheduleNext(context, trigger = ScheduleTrigger.APP_STARTUP)
+    }
+
+    fun scheduleNextAfterRun(context: Context) {
+        scheduleNext(context, trigger = ScheduleTrigger.WORKER_SELF_RESCHEDULE)
+    }
+
+    fun scheduleNext(
+        context: Context,
+        trigger: ScheduleTrigger = ScheduleTrigger.USER_UPDATE,
+    ) {
         val delayMillis = DailyReminderScheduler.computeDelayUntilNextTriggerMillis(
             now = ZonedDateTime.now(),
             targetHour = DEFAULT_HOUR,
@@ -26,11 +38,12 @@ object RecurringAndReminderScheduler {
         )
         val request = OneTimeWorkRequestBuilder<RecurringAndReminderWorker>()
             .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS)
+            .setConstraints(Constraints.NONE)
             .build()
         WorkManager.getInstance(context.applicationContext)
             .enqueueUniqueWork(
                 UNIQUE_WORK_NAME,
-                ExistingWorkPolicy.REPLACE,
+                DailyReminderScheduler.policyFor(trigger),
                 request,
             )
     }
@@ -77,7 +90,7 @@ class RecurringAndReminderWorker(
                 }
 
                 if (lines.isNotEmpty()) {
-                    NotificationHelper.showNotification(
+                    val result = NotificationHelper.showNotification(
                         context = applicationContext,
                         channelId = NotificationHelper.CHANNEL_BILL_REMINDERS,
                         channelName = "Upcoming Bills & Loans",
@@ -86,13 +99,19 @@ class RecurringAndReminderWorker(
                         title = "Upcoming Money Reminders",
                         body = lines.joinToString(" · "),
                     )
-                    container.preferencesRepository.setLastRecurringNotifEpochDay(todayEpoch)
+                    if (result is NotificationPostResult.Posted) {
+                        container.preferencesRepository.setLastRecurringNotifEpochDay(todayEpoch)
+                    }
                 }
             }
-        } finally {
-            // Self-reschedule next day's exact OneTimeWorkRequest without drift.
-            RecurringAndReminderScheduler.scheduleNext(applicationContext)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            // Keep schedule alive on transient errors.
         }
+
+        // Chain tomorrow's exact OneTimeWorkRequest without cancelling the current run.
+        RecurringAndReminderScheduler.scheduleNextAfterRun(applicationContext)
         return Result.success()
     }
 }

@@ -91,4 +91,54 @@ class AccountStreakAndReminderTest {
             DailyReminderScheduler.computeDelayUntilNextTriggerMillis(almostNow, 21, 0),
         )
     }
+
+    @Test
+    fun policyFor_preventsColdStartAndSelfRescheduleCancellation() {
+        assertEquals(
+            androidx.work.ExistingWorkPolicy.KEEP,
+            DailyReminderScheduler.policyFor(com.expensetracker.app.domain.reminder.ScheduleTrigger.APP_STARTUP),
+        )
+        assertEquals(
+            androidx.work.ExistingWorkPolicy.REPLACE,
+            DailyReminderScheduler.policyFor(com.expensetracker.app.domain.reminder.ScheduleTrigger.USER_UPDATE),
+        )
+        assertEquals(
+            androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE,
+            DailyReminderScheduler.policyFor(com.expensetracker.app.domain.reminder.ScheduleTrigger.WORKER_SELF_RESCHEDULE),
+        )
+    }
+
+    @Test
+    fun notificationHealthStatus_reportsActionableReasonWhenBlocked() {
+        val ready = com.expensetracker.app.domain.reminder.NotificationHealthStatus(
+            hasRuntimePermission = true,
+            appNotificationsEnabled = true,
+            dailyChannelEnabled = true,
+        )
+        assertTrue(ready.isReady)
+
+        val denied = com.expensetracker.app.domain.reminder.NotificationHealthStatus(
+            hasRuntimePermission = false,
+            appNotificationsEnabled = true,
+            dailyChannelEnabled = true,
+        )
+        assertFalse(denied.isReady)
+        assertTrue(denied.summaryMessage().contains("permission", ignoreCase = true))
+
+        val disabled = com.expensetracker.app.domain.reminder.NotificationHealthStatus(
+            hasRuntimePermission = true,
+            appNotificationsEnabled = false,
+            dailyChannelEnabled = true,
+        )
+        assertFalse(disabled.isReady)
+        assertTrue(disabled.summaryMessage().contains("turned off", ignoreCase = true))
+
+        val muted = com.expensetracker.app.domain.reminder.NotificationHealthStatus(
+            hasRuntimePermission = true,
+            appNotificationsEnabled = true,
+            dailyChannelEnabled = false,
+        )
+        assertFalse(muted.isReady)
+        assertTrue(muted.summaryMessage().contains("muted", ignoreCase = true))
+    }
 }
